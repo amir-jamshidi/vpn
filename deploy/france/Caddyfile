@@ -1,0 +1,23 @@
+# Works out of the box with raw IP (no domain required).
+# When you add a domain later, replace `:80` with `panel.yourdomain.com` for automatic Let's Encrypt HTTPS.
+:80 {
+	encode gzip
+
+	handle /api/* {
+		reverse_proxy backend:8080
+	}
+
+	handle /sub/* {
+		reverse_proxy backend:8080
+	}
+
+	handle /healthz {
+		reverse_proxy backend:8080
+	}
+
+	handle {
+		root * /srv/web
+		try_files {path} /index.html
+		file_server
+	}
+}

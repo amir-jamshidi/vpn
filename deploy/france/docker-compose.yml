@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-atlasvpn}
+      POSTGRES_USER: ${POSTGRES_USER:-atlasvpn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-atlasvpn}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+
+  backend:
+    build:
+      context: ../../backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-atlasvpn}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-atlasvpn}?sslmode=disable
+      REDIS_ADDR: redis:6379
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
+      PUBLIC_SUB_BASE_URL: ${PUBLIC_SUB_BASE_URL:-}
+      AGENT_CA_CERT: /certs/ca.crt
+      AGENT_CLIENT_CERT: /certs/control-plane.crt
+      AGENT_CLIENT_KEY: /certs/control-plane.key
+    volumes:
+      - ./certs:/certs:ro
+
+  web:
+    build:
+      context: ../../web
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${PANEL_PORT:-8080}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+  # France Foreign Exit Node Agent + Xray-core
+  exit-agent:
+    build:
+      context: ../../agent
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      AGENT_PORT: ${AGENT_PORT:-8443}
+      AGENT_TOKEN: ${FRANCE_AGENT_TOKEN:?set FRANCE_AGENT_TOKEN}
+      TLS_CA_FILE: /etc/atlasvpn/certs/ca.crt
+      TLS_CERT_FILE: /etc/atlasvpn/certs/node.crt
+      TLS_KEY_FILE: /etc/atlasvpn/certs/node.key
+    volumes:
+      - ./certs:/etc/atlasvpn/certs:ro
+      - xray_france_data:/etc/xray
+
+volumes:
+  pg_data:
+  redis_data:
+  xray_france_data:

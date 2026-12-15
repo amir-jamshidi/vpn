@@ -1,0 +1,17 @@
+# Proxies ONLY public user subscription routes to the France Control Plane.
+# Admin panel (/login, /api/v1/nodes, etc.) is NOT exposed on Iran servers.
+:80 {
+	encode gzip
+
+	@public_sub {
+		path /sub/* /u/* /api/v1/public/* /assets/* /favicon.ico
+	}
+
+	handle @public_sub {
+		reverse_proxy {$FRANCE_PANEL_UPSTREAM}
+	}
+
+	handle {
+		respond "AtlasVPN Edge" 200
+	}
+}

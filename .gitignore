@@ -1,0 +1,25 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+deploy/**/certs/*.key
+deploy/**/certs/*.pem
+deploy/**/certs/*.crt
+deploy/**/certs/*.srl
+
+# Go binaries
+bin/
+*.exe
+*.out
+*.test
+
+# Node / Web
+web/node_modules/
+web/dist/
+web/.vite/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

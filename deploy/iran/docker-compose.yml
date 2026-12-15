@@ -1,0 +1,31 @@
+services:
+  # Iran Edge Relay Node Agent + Xray-core
+  edge-agent:
+    build:
+      context: ../../agent
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      AGENT_PORT: ${AGENT_PORT:-8443}
+      AGENT_TOKEN: ${IRAN_AGENT_TOKEN:?set IRAN_AGENT_TOKEN}
+      TLS_CA_FILE: /etc/atlasvpn/certs/ca.crt
+      TLS_CERT_FILE: /etc/atlasvpn/certs/node.crt
+      TLS_KEY_FILE: /etc/atlasvpn/certs/node.key
+    volumes:
+      - ./certs:/etc/atlasvpn/certs:ro
+      - xray_iran_data:/etc/xray
+
+  # Lightweight reverse proxy ONLY for Subscription links & User Panel (/sub/*, /u/*, /api/v1/public/*)
+  # Allows users in Iran to open their status page & update v2rayTun even when VPN is disconnected.
+  sub-proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${SUB_PROXY_PORT:-2096}:80"
+    environment:
+      FRANCE_PANEL_UPSTREAM: ${FRANCE_PANEL_UPSTREAM:?set FRANCE_PANEL_UPSTREAM}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  xray_iran_data:

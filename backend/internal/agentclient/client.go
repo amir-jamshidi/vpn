@@ -1,0 +1,182 @@
+package agentclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/atlasvpn/backend/internal/config"
+	"github.com/atlasvpn/backend/internal/models"
+)
+
+type Client struct {
+	httpClient *http.Client
+	useHTTPS   bool
+}
+
+func New(cfg *config.Config) (*Client, error) {
+	tlsCfg := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: cfg.AgentInsecureSkipTLS,
+	}
+
+	useHTTPS := false
+
+	if cfg.AgentCACertPath != "" {
+		caPEM, err := os.ReadFile(cfg.AgentCACertPath)
+		if err != nil {
+			return nil, fmt.Errorf("read agent CA cert: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("failed to parse agent CA cert")
+		}
+		tlsCfg.RootCAs = pool
+		useHTTPS = true
+	}
+
+	if cfg.AgentClientCertPath != "" && cfg.AgentClientKeyPath != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.AgentClientCertPath, cfg.AgentClientKeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("load agent client cert/key: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+		useHTTPS = true
+	}
+
+	return &Client{
+		useHTTPS: useHTTPS,
+		httpClient: &http.Client{
+			Timeout: 12 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig:     tlsCfg,
+				MaxIdleConnsPerHost: 10,
+				IdleConnTimeout:     60 * time.Second,
+			},
+		},
+	}, nil
+}
+
+type HealthResponse struct {
+	OK                bool    `json:"ok"`
+	XrayRunning       bool    `json:"xray_running"`
+	Killed            bool    `json:"killed"`
+	CPUPercent        float64 `json:"cpu_percent"`
+	RAMPercent        float64 `json:"ram_percent"`
+	DiskPercent       float64 `json:"disk_percent"`
+	UptimeSeconds     int64   `json:"uptime_seconds"`
+	ActiveConnections int     `json:"active_connections"`
+	TunnelOK          bool    `json:"tunnel_ok"`
+	TunnelLatencyMs   int     `json:"tunnel_latency_ms"`
+	TunnelError       string  `json:"tunnel_error,omitempty"`
+}
+
+type UserTraffic struct {
+	Email    string `json:"email"`
+	Uplink   int64  `json:"uplink"`
+	Downlink int64  `json:"downlink"`
+}
+
+type StatsResponse struct {
+	Users []UserTraffic `json:"users"`
+}
+
+func (c *Client) baseURL(node *models.Node) string {
+	scheme := "http"
+	if c.useHTTPS {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s:%d", scheme, node.PublicIP, node.AgentPort)
+}
+
+func (c *Client) doRequest(ctx context.Context, node *models.Node, method, path string, body any, out any) error {
+	var bodyReader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL(node)+path, bodyReader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+node.AgentToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("agent %s returned %d: %s", node.Name, resp.StatusCode, string(respBytes))
+	}
+	if out != nil && len(respBytes) > 0 {
+		return json.Unmarshal(respBytes, out)
+	}
+	return nil
+}
+
+func (c *Client) Health(ctx context.Context, node *models.Node, upstreamAddr string) (*HealthResponse, error) {
+	path := "/v1/health"
+	if upstreamAddr != "" {
+		path += "?probe=" + upstreamAddr
+	}
+	var res HealthResponse
+	if err := c.doRequest(ctx, node, http.MethodGet, path, nil, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *Client) ApplyConfig(ctx context.Context, node *models.Node, rawConfig []byte) error {
+	payload := map[string]any{
+		"config": json.RawMessage(rawConfig),
+	}
+	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/config", payload, nil)
+}
+
+func (c *Client) AddUser(ctx context.Context, node *models.Node, email, uuid, flow string) error {
+	payload := map[string]string{
+		"email": email,
+		"uuid":  uuid,
+		"flow":  flow,
+	}
+	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/users", payload, nil)
+}
+
+func (c *Client) RemoveUser(ctx context.Context, node *models.Node, email string) error {
+	return c.doRequest(ctx, node, http.MethodDelete, "/v1/xray/users/"+email, nil, nil)
+}
+
+func (c *Client) PullStats(ctx context.Context, node *models.Node) (*StatsResponse, error) {
+	var res StatsResponse
+	if err := c.doRequest(ctx, node, http.MethodPost, "/v1/xray/stats/pull", nil, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *Client) KillSwitch(ctx context.Context, node *models.Node, enable bool) error {
+	payload := map[string]bool{"kill": enable}
+	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/kill-switch", payload, nil)
+}
+
+func (c *Client) RestartXray(ctx context.Context, node *models.Node) error {
+	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/restart", nil, nil)
+}

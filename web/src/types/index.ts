@@ -1,0 +1,103 @@
+export interface Admin {
+  id: string;
+  username: string;
+  role: string;
+  last_login_at: string | null;
+}
+
+export interface RealityConfig {
+  private_key?: string;
+  public_key?: string;
+  short_id?: string;
+  sni?: string;
+  dest?: string;
+  fingerprint?: string;
+  flow?: string;
+  bridge_uuid?: string;
+}
+
+export interface NodeItem {
+  id: string;
+  name: string;
+  role: "iran_edge" | "foreign_exit";
+  region: string;
+  public_ip: string;
+  domain: string;
+  agent_port: number;
+  agent_token?: string;
+  xray_port: number;
+  protocol: string;
+  protocol_config: RealityConfig;
+  traffic_multiplier: number;
+  upstream_node_id: string | null;
+  upstream_node_name?: string;
+  is_active: boolean;
+  is_killed: boolean;
+  status: "online" | "degraded" | "offline" | "killed";
+  last_seen_at: string | null;
+  last_latency_ms: number;
+  cpu_percent: number;
+  ram_percent: number;
+  disk_percent: number;
+  active_connections: number;
+}
+
+export interface SubscriptionItem {
+  id: string;
+  user_id: string;
+  user_display_name?: string;
+  name: string;
+  sub_token: string;
+  xray_uuid: string;
+  status: "active" | "disabled" | "expired" | "limited" | "revoked";
+  data_limit_bytes: number;
+  raw_used_bytes: number;
+  billed_used_bytes: number;
+  traffic_multiplier: number;
+  expires_at: string | null;
+  max_connections: number;
+  note: string;
+  sub_url: string;
+  created_at: string;
+}
+
+export interface AlertEvent {
+  id: number;
+  severity: "info" | "warning" | "critical";
+  event_type: string;
+  node_id: string | null;
+  message: string;
+  created_at: string;
+}
+
+export interface DashboardStats {
+  total_users: number;
+  total_subscriptions: number;
+  active_subscriptions: number;
+  total_nodes: number;
+  online_nodes: number;
+  killed_nodes: number;
+  total_raw_traffic_bytes: number;
+  total_billed_bytes: number;
+  global_kill_switch: boolean;
+  global_multiplier: number;
+  recent_alerts: AlertEvent[];
+}
+
+export interface PublicSubInfo {
+  brand_name: string;
+  name: string;
+  status: "active" | "disabled" | "expired" | "limited" | "revoked";
+  data_limit_bytes: number;
+  billed_used_bytes: number;
+  remaining_bytes: number;
+  expires_at: string | null;
+  sub_url: string;
+  v2raytun_link: string;
+  configs: {
+    node_name: string;
+    region: string;
+    protocol: string;
+    uri: string;
+  }[];
+}
