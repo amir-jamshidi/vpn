@@ -180,6 +180,15 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Keep primary route in sync if Iran Edge's default upstream_node_id was changed via Edit Node
+	if req.UpstreamNodeID != nil {
+		_, _ = h.DB.Pool.Exec(r.Context(), `
+			UPDATE node_routes
+			SET foreign_node_id = $1, updated_at = NOW()
+			WHERE iran_node_id = $2 AND listen_port = $3
+		`, *req.UpstreamNodeID, id, req.XrayPort)
+	}
+
 	node, _ := h.VPN.GetNodeByID(r.Context(), id)
 	writeJSON(w, http.StatusOK, node)
 }

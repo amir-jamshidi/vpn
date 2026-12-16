@@ -61,8 +61,128 @@ type XrayClient struct {
 	Flow  string `json:"flow,omitempty"`
 }
 
+// RouteTarget pairs an active multi-route entry on an Iran Edge node with its target Foreign Exit node.
+type RouteTarget struct {
+	Route   models.NodeRoute
+	Foreign *models.Node
+}
+
+func buildVlessRealityInbound(tag string, port int, clients []XrayClient, rc models.RealityConfig) map[string]any {
+	return map[string]any{
+		"tag":      tag,
+		"listen":   "0.0.0.0",
+		"port":     port,
+		"protocol": "vless",
+		"settings": map[string]any{
+			"clients":    clients,
+			"decryption": "none",
+		},
+		"streamSettings": map[string]any{
+			"network":  "tcp",
+			"security": "reality",
+			"realitySettings": map[string]any{
+				"show":        false,
+				"dest":        rc.Dest,
+				"xver":        0,
+				"serverNames": []string{rc.SNI},
+				"privateKey":  rc.PrivateKey,
+				"shortIds":    []string{rc.ShortID, ""},
+			},
+		},
+		"sniffing": map[string]any{
+			"enabled":      true,
+			"destOverride": []string{"http", "tls", "quic"},
+		},
+	}
+}
+
+func buildForeignOutbound(tag string, upstream *models.Node) map[string]any {
+	upRC := upstream.ParseRealityConfig()
+	bridgeSecret := upRC.BridgeUUID
+	if bridgeSecret == "" {
+		bridgeSecret = upstream.ID.String()
+	}
+	upAddr := upstream.PublicIP
+	if upstream.Domain != "" {
+		upAddr = upstream.Domain
+	}
+
+	if upRC.CFWorkerHost != "" {
+		wsPath := upRC.CFWorkerPath
+		if wsPath == "" {
+			wsPath = "/atlas-bridge-9f3a7c2e"
+		}
+		return map[string]any{
+			"tag":      tag,
+			"protocol": "vless",
+			"settings": map[string]any{
+				"vnext": []map[string]any{
+					{
+						"address": upRC.CFWorkerHost,
+						"port":    443,
+						"users": []map[string]any{
+							{
+								"id":         bridgeSecret,
+								"encryption": "none",
+							},
+						},
+					},
+				},
+			},
+			"streamSettings": map[string]any{
+				"network":  "ws",
+				"security": "tls",
+				"tlsSettings": map[string]any{
+					"serverName": upRC.CFWorkerHost,
+					"alpn":       []string{"http/1.1"},
+				},
+				"wsSettings": map[string]any{
+					"path": wsPath,
+					"host": upRC.CFWorkerHost,
+				},
+				"sockopt": map[string]any{
+					"tcpNoDelay":       true,
+					"tcpKeepAliveIdle": 60,
+				},
+			},
+		}
+	}
+
+	// Direct Trojan/TCP + CA-verified TLS 1.3 (NO Mux) to Foreign Exit.
+	return map[string]any{
+		"tag":      tag,
+		"protocol": "trojan",
+		"settings": map[string]any{
+			"servers": []map[string]any{
+				{
+					"address":  upAddr,
+					"port":     BackbonePort,
+					"password": DeriveBackbonePassword(bridgeSecret),
+				},
+			},
+		},
+		"streamSettings": map[string]any{
+			"network":  "tcp",
+			"security": "tls",
+			"tlsSettings": map[string]any{
+				"serverName": upstream.PublicIP,
+				"certificates": []map[string]any{
+					{
+						"usage":           "verify",
+						"certificateFile": "/etc/atlasvpn/certs/ca.crt",
+					},
+				},
+			},
+			"sockopt": map[string]any{
+				"tcpNoDelay":       true,
+				"tcpKeepAliveIdle": 60,
+			},
+		},
+	}
+}
+
 // BuildNodeConfig generates a full Xray-core JSON config for either an Iran Edge Relay node or a Foreign Exit node.
-func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []models.Subscription) ([]byte, error) {
+func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []models.Subscription, routes ...RouteTarget) ([]byte, error) {
 	rc := node.ParseRealityConfig()
 
 	var clients []XrayClient
@@ -108,32 +228,19 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 				"address": "127.0.0.1",
 			},
 		},
-		{
-			"tag":      "vless-in",
-			"listen":   "0.0.0.0",
-			"port":     node.XrayPort,
-			"protocol": "vless",
-			"settings": map[string]any{
-				"clients":    clients,
-				"decryption": "none",
-			},
-			"streamSettings": map[string]any{
-				"network":  "tcp",
-				"security": "reality",
-				"realitySettings": map[string]any{
-					"show":        false,
-					"dest":        rc.Dest,
-					"xver":        0,
-					"serverNames": []string{rc.SNI},
-					"privateKey":  rc.PrivateKey,
-					"shortIds":    []string{rc.ShortID, ""},
-				},
-			},
-			"sniffing": map[string]any{
-				"enabled":      true,
-				"destOverride": []string{"http", "tls", "quic"},
-			},
-		},
+	}
+
+	useMultiRoutes := node.Role == "iran_edge" && len(routes) > 0
+	if useMultiRoutes {
+		for i, rt := range routes {
+			tag := "vless-in"
+			if i > 0 {
+				tag = fmt.Sprintf("vless-in-%d", rt.Route.ListenPort)
+			}
+			inbounds = append(inbounds, buildVlessRealityInbound(tag, rt.Route.ListenPort, clients, rc))
+		}
+	} else {
+		inbounds = append(inbounds, buildVlessRealityInbound("vless-in", node.XrayPort, clients, rc))
 	}
 
 	if node.Role == "foreign_exit" {
@@ -203,91 +310,44 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 		"outboundTag": "api",
 	})
 
-	if node.Role == "iran_edge" && upstream != nil {
-		upRC := upstream.ParseRealityConfig()
-		bridgeSecret := upRC.BridgeUUID
-		if bridgeSecret == "" {
-			bridgeSecret = upstream.ID.String()
-		}
-		upAddr := upstream.PublicIP
-		if upstream.Domain != "" {
-			upAddr = upstream.Domain
-		}
-
-		if upRC.CFWorkerHost != "" {
-			wsPath := upRC.CFWorkerPath
-			if wsPath == "" {
-				wsPath = "/atlas-bridge-9f3a7c2e"
+	if useMultiRoutes {
+		addedOutbounds := map[string]bool{}
+		for i, rt := range routes {
+			if rt.Foreign == nil {
+				continue
 			}
-			// Route Iran -> Cloudflare Worker (Native VLESS + WebSocket + TLS 1.3).
-			// Completely bypasses direct Iran->Foreign upload blackholes with full Cloudflare CDN speed.
-			outbounds = append(outbounds, map[string]any{
-				"tag":      "foreign-exit",
-				"protocol": "vless",
-				"settings": map[string]any{
-					"vnext": []map[string]any{
-						{
-							"address": upRC.CFWorkerHost,
-							"port":    443,
-							"users": []map[string]any{
-								{
-									"id":         bridgeSecret,
-									"encryption": "none",
-								},
-							},
-						},
-					},
-				},
-				"streamSettings": map[string]any{
-					"network":  "ws",
-					"security": "tls",
-					"tlsSettings": map[string]any{
-						"serverName": upRC.CFWorkerHost,
-						"alpn":       []string{"http/1.1"},
-					},
-					"wsSettings": map[string]any{
-						"path": wsPath,
-						"host": upRC.CFWorkerHost,
-					},
-					"sockopt": map[string]any{
-						"tcpNoDelay":       true,
-						"tcpKeepAliveIdle": 60,
-					},
-				},
-			})
-		} else {
-			// Direct Trojan/TCP + CA-verified TLS 1.3 (NO Mux) to Foreign Exit.
-			outbounds = append(outbounds, map[string]any{
-				"tag":      "foreign-exit",
-				"protocol": "trojan",
-				"settings": map[string]any{
-					"servers": []map[string]any{
-						{
-							"address":  upAddr,
-							"port":     BackbonePort,
-							"password": DeriveBackbonePassword(bridgeSecret),
-						},
-					},
-				},
-				"streamSettings": map[string]any{
-					"network":  "tcp",
-					"security": "tls",
-					"tlsSettings": map[string]any{
-						"serverName": upstream.PublicIP,
-						"certificates": []map[string]any{
-							{
-								"usage":           "verify",
-								"certificateFile": "/etc/atlasvpn/certs/ca.crt",
-							},
-						},
-					},
-					"sockopt": map[string]any{
-						"tcpNoDelay":       true,
-						"tcpKeepAliveIdle": 60,
-					},
-				},
+			outTag := "exit-" + rt.Foreign.ID.String()
+			if !addedOutbounds[outTag] {
+				outbounds = append(outbounds, buildForeignOutbound(outTag, rt.Foreign))
+				addedOutbounds[outTag] = true
+			}
+			inTag := "vless-in"
+			if i > 0 {
+				inTag = fmt.Sprintf("vless-in-%d", rt.Route.ListenPort)
+			}
+			routingRules = append(routingRules, map[string]any{
+				"type":        "field",
+				"inboundTag":  []string{inTag},
+				"outboundTag": outTag,
 			})
 		}
+		outbounds = append(outbounds, map[string]any{
+			"tag":      "direct",
+			"protocol": "freedom",
+		})
+		outbounds = append(outbounds, map[string]any{
+			"tag":      "blocked",
+			"protocol": "blackhole",
+		})
+		// Insert private IP block right after api rule (before route forwarding rules)
+		privateBlock := map[string]any{
+			"type":        "field",
+			"ip":          []string{"geoip:private"},
+			"outboundTag": "blocked",
+		}
+		routingRules = append([]map[string]any{routingRules[0], privateBlock}, routingRules[1:]...)
+	} else if node.Role == "iran_edge" && upstream != nil {
+		outbounds = append(outbounds, buildForeignOutbound("foreign-exit", upstream))
 		outbounds = append(outbounds, map[string]any{
 			"tag":      "direct",
 			"protocol": "freedom",
@@ -377,6 +437,12 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 
 // BuildVlessRealityURI generates a standard vless:// URI fully compatible with v2rayTun, v2rayNG, Hiddify, Shadowrocket.
 func BuildVlessRealityURI(node *models.Node, sub *models.Subscription) string {
+	remark := fmt.Sprintf("%s (%s)", node.Name, node.Region)
+	return BuildVlessRealityURIWithPortAndRemark(node, sub, node.XrayPort, remark)
+}
+
+// BuildVlessRealityURIWithPortAndRemark builds a vless:// URI for a specific listen port & custom display name (Multi-Route).
+func BuildVlessRealityURIWithPortAndRemark(node *models.Node, sub *models.Subscription, port int, remark string) string {
 	rc := node.ParseRealityConfig()
 	host := node.PublicIP
 	if node.Domain != "" {
@@ -395,11 +461,10 @@ func BuildVlessRealityURI(node *models.Node, sub *models.Subscription) string {
 		params.Set("flow", rc.Flow)
 	}
 
-	remark := fmt.Sprintf("%s (%s)", node.Name, node.Region)
 	return fmt.Sprintf("vless://%s@%s:%d?%s#%s",
 		sub.XrayUUID.String(),
 		host,
-		node.XrayPort,
+		port,
 		params.Encode(),
 		url.QueryEscape(remark),
 	)

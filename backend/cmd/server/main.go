@@ -117,6 +117,12 @@ func main() {
 			r.Post("/nodes/{id}/restart", h.RestartNodeXray)
 			r.Get("/nodes/{id}/health-logs", h.NodeHealthLogs)
 
+			// Multi-Route Tunnels (1 Iran Edge -> N Foreign Exits)
+			r.Get("/routes", h.ListRoutes)
+			r.Post("/routes", h.CreateRoute)
+			r.Put("/routes/{id}", h.UpdateRoute)
+			r.Delete("/routes/{id}", h.DeleteRoute)
+
 			// Users (ready for Telegram Bot & Wallet)
 			r.Get("/users", h.ListUsers)
 			r.Post("/users", h.CreateUser)

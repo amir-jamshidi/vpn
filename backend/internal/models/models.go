@@ -85,6 +85,24 @@ type Node struct {
 	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
+type NodeRoute struct {
+	ID                uuid.UUID `json:"id"`
+	Name              string    `json:"name"`
+	IranNodeID        uuid.UUID `json:"iran_node_id"`
+	IranNodeName      string    `json:"iran_node_name,omitempty"`
+	IranPublicIP      string    `json:"iran_public_ip,omitempty"`
+	ForeignNodeID     uuid.UUID `json:"foreign_node_id"`
+	ForeignNodeName   string    `json:"foreign_node_name,omitempty"`
+	ForeignRegion     string    `json:"foreign_region,omitempty"`
+	ForeignStatus     string    `json:"foreign_status,omitempty"`
+	ListenPort        int       `json:"listen_port"`
+	TrafficMultiplier float64   `json:"traffic_multiplier"`
+	IsActive          bool      `json:"is_active"`
+	Priority          int       `json:"priority"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
 func (n *Node) ParseRealityConfig() RealityConfig {
 	var rc RealityConfig
 	if len(n.ProtocolConfig) > 0 {

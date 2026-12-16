@@ -14,6 +14,26 @@ export interface RealityConfig {
   fingerprint?: string;
   flow?: string;
   bridge_uuid?: string;
+  cf_worker_host?: string;
+  cf_worker_path?: string;
+}
+
+export interface NodeRouteItem {
+  id: string;
+  name: string;
+  iran_node_id: string;
+  iran_node_name?: string;
+  iran_public_ip?: string;
+  foreign_node_id: string;
+  foreign_node_name?: string;
+  foreign_region?: string;
+  foreign_status?: "online" | "degraded" | "offline" | "killed";
+  listen_port: number;
+  traffic_multiplier: number;
+  is_active: boolean;
+  priority: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface NodeItem {

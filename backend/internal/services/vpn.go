@@ -157,6 +157,66 @@ func (s *VPNService) ListNodes(ctx context.Context, activeOnly bool) ([]models.N
 	return nodes, nil
 }
 
+func (s *VPNService) ListRoutes(ctx context.Context, activeOnly bool) ([]models.NodeRoute, error) {
+	q := `
+		SELECT r.id, r.name, r.iran_node_id, ir.name, ir.public_ip,
+		       r.foreign_node_id, fg.name, fg.region, fg.status,
+		       r.listen_port, r.traffic_multiplier, r.is_active, r.priority,
+		       r.created_at, r.updated_at
+		FROM node_routes r
+		JOIN nodes ir ON r.iran_node_id = ir.id
+		JOIN nodes fg ON r.foreign_node_id = fg.id
+	`
+	if activeOnly {
+		q += ` WHERE r.is_active = TRUE AND ir.is_active = TRUE AND NOT ir.is_killed AND fg.is_active = TRUE AND NOT fg.is_killed`
+	}
+	q += ` ORDER BY r.priority ASC, r.created_at ASC`
+
+	rows, err := s.DB.Pool.Query(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var routes []models.NodeRoute
+	for rows.Next() {
+		var rt models.NodeRoute
+		if err := rows.Scan(
+			&rt.ID, &rt.Name, &rt.IranNodeID, &rt.IranNodeName, &rt.IranPublicIP,
+			&rt.ForeignNodeID, &rt.ForeignNodeName, &rt.ForeignRegion, &rt.ForeignStatus,
+			&rt.ListenPort, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
+			&rt.CreatedAt, &rt.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		routes = append(routes, rt)
+	}
+	return routes, nil
+}
+
+func (s *VPNService) GetRouteByID(ctx context.Context, id uuid.UUID) (*models.NodeRoute, error) {
+	var rt models.NodeRoute
+	err := s.DB.Pool.QueryRow(ctx, `
+		SELECT r.id, r.name, r.iran_node_id, ir.name, ir.public_ip,
+		       r.foreign_node_id, fg.name, fg.region, fg.status,
+		       r.listen_port, r.traffic_multiplier, r.is_active, r.priority,
+		       r.created_at, r.updated_at
+		FROM node_routes r
+		JOIN nodes ir ON r.iran_node_id = ir.id
+		JOIN nodes fg ON r.foreign_node_id = fg.id
+		WHERE r.id = $1
+	`, id).Scan(
+		&rt.ID, &rt.Name, &rt.IranNodeID, &rt.IranNodeName, &rt.IranPublicIP,
+		&rt.ForeignNodeID, &rt.ForeignNodeName, &rt.ForeignRegion, &rt.ForeignStatus,
+		&rt.ListenPort, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
+		&rt.CreatedAt, &rt.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &rt, nil
+}
+
 // SyncNodeConfig builds and pushes the complete Xray config to a single node.
 func (s *VPNService) SyncNodeConfig(ctx context.Context, nodeID uuid.UUID) error {
 	node, err := s.GetNodeByID(ctx, nodeID)
@@ -175,12 +235,37 @@ func (s *VPNService) SyncNodeConfig(ctx context.Context, nodeID uuid.UUID) error
 		}
 	}
 
+	var routeTargets []xray.RouteTarget
+	if node.Role == "iran_edge" {
+		allRoutes, rErr := s.ListRoutes(ctx, true)
+		if rErr == nil {
+			foreignCache := map[uuid.UUID]*models.Node{}
+			for _, rt := range allRoutes {
+				if rt.IranNodeID != node.ID {
+					continue
+				}
+				fg, ok := foreignCache[rt.ForeignNodeID]
+				if !ok {
+					fg, err = s.GetNodeByID(ctx, rt.ForeignNodeID)
+					if err != nil {
+						continue
+					}
+					foreignCache[rt.ForeignNodeID] = fg
+				}
+				routeTargets = append(routeTargets, xray.RouteTarget{
+					Route:   rt,
+					Foreign: fg,
+				})
+			}
+		}
+	}
+
 	subs, err := s.ListActiveSubscriptions(ctx)
 	if err != nil {
 		return err
 	}
 
-	cfgBytes, err := xray.BuildNodeConfig(node, upstream, subs)
+	cfgBytes, err := xray.BuildNodeConfig(node, upstream, subs, routeTargets...)
 	if err != nil {
 		return err
 	}
@@ -415,16 +500,36 @@ func (s *VPNService) BuildPublicSubInfo(ctx context.Context, sub *models.Subscri
 	var configs []models.ConfigLink
 	var uris []string
 	if sub.Status == "active" {
+		activeRoutes, _ := s.ListRoutes(ctx, true)
+		routesByIran := map[uuid.UUID][]models.NodeRoute{}
+		for _, rt := range activeRoutes {
+			routesByIran[rt.IranNodeID] = append(routesByIran[rt.IranNodeID], rt)
+		}
+
 		for i := range targetNodes {
 			n := &targetNodes[i]
-			uri := xray.BuildVlessRealityURI(n, sub)
-			configs = append(configs, models.ConfigLink{
-				NodeName: n.Name,
-				Region:   n.Region,
-				Protocol: n.Protocol,
-				URI:      uri,
-			})
-			uris = append(uris, uri)
+			if n.Role == "iran_edge" && len(routesByIran[n.ID]) > 0 {
+				for j := range routesByIran[n.ID] {
+					rt := &routesByIran[n.ID][j]
+					uri := xray.BuildVlessRealityURIWithPortAndRemark(n, sub, rt.ListenPort, rt.Name)
+					configs = append(configs, models.ConfigLink{
+						NodeName: rt.Name,
+						Region:   rt.ForeignRegion,
+						Protocol: n.Protocol,
+						URI:      uri,
+					})
+					uris = append(uris, uri)
+				}
+			} else {
+				uri := xray.BuildVlessRealityURI(n, sub)
+				configs = append(configs, models.ConfigLink{
+					NodeName: n.Name,
+					Region:   n.Region,
+					Protocol: n.Protocol,
+					URI:      uri,
+				})
+				uris = append(uris, uri)
+			}
 		}
 	}
 

@@ -177,7 +177,34 @@ func (m *Manager) ApplyConfig(rawConfig []byte) error {
 	return m.startLocked()
 }
 
-// AddUser adds a VLESS user live via xray api adu (zero downtime).
+// vlessInboundTags reads all VLESS inbound tags from the active Xray config (supports Multi-Route).
+func (m *Manager) vlessInboundTags() []string {
+	data, err := os.ReadFile(m.configPath)
+	if err != nil {
+		return []string{"vless-in"}
+	}
+	var cfg struct {
+		Inbounds []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return []string{"vless-in"}
+	}
+	var tags []string
+	for _, ib := range cfg.Inbounds {
+		if ib.Protocol == "vless" && ib.Tag != "" {
+			tags = append(tags, ib.Tag)
+		}
+	}
+	if len(tags) == 0 {
+		return []string{"vless-in"}
+	}
+	return tags
+}
+
+// AddUser adds a VLESS user live across all active VLESS inbounds via xray api adu (zero downtime).
 func (m *Manager) AddUser(ctx context.Context, email, uuid, flow string) error {
 	m.mu.Lock()
 	running := m.running
@@ -186,31 +213,33 @@ func (m *Manager) AddUser(ctx context.Context, email, uuid, flow string) error {
 		return fmt.Errorf("xray not running")
 	}
 
+	tags := m.vlessInboundTags()
+	inbounds := make([]map[string]any, 0, len(tags))
+	for _, tag := range tags {
+		inbounds = append(inbounds, map[string]any{
+			"tag":      tag,
+			"protocol": "vless",
+			"settings": map[string]any{
+				"decryption": "none",
+				"clients": []map[string]any{
+					{
+						"id":    uuid,
+						"email": email,
+						"flow":  flow,
+						"level": 0,
+					},
+				},
+			},
+		})
+	}
+
 	tmpFile, err := os.CreateTemp("", "xray-adu-*.json")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmpFile.Name())
 
-	payload := map[string]any{
-		"inbounds": []map[string]any{
-			{
-				"tag":      "vless-in",
-				"protocol": "vless",
-				"settings": map[string]any{
-					"decryption": "none",
-					"clients": []map[string]any{
-						{
-							"id":    uuid,
-							"email": email,
-							"flow":  flow,
-							"level": 0,
-						},
-					},
-				},
-			},
-		},
-	}
+	payload := map[string]any{"inbounds": inbounds}
 	b, _ := json.Marshal(payload)
 	if _, err := tmpFile.Write(b); err != nil {
 		_ = tmpFile.Close()
@@ -229,7 +258,7 @@ func (m *Manager) AddUser(ctx context.Context, email, uuid, flow string) error {
 	return nil
 }
 
-// RemoveUser removes a user live via xray api rmu (zero downtime).
+// RemoveUser removes a user live across all active VLESS inbounds via xray api rmu (zero downtime).
 func (m *Manager) RemoveUser(ctx context.Context, email string) error {
 	m.mu.Lock()
 	running := m.running
@@ -237,11 +266,14 @@ func (m *Manager) RemoveUser(ctx context.Context, email string) error {
 	if !running {
 		return nil
 	}
-	cmd := exec.CommandContext(ctx, m.xrayBin, "api", "rmu", "--server="+m.apiAddr, "-tag=vless-in", email)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("xray api rmu: %s (%w)", string(out), err)
+	var lastErr error
+	for _, tag := range m.vlessInboundTags() {
+		cmd := exec.CommandContext(ctx, m.xrayBin, "api", "rmu", "--server="+m.apiAddr, "-tag="+tag, email)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			lastErr = fmt.Errorf("xray api rmu (%s): %s (%w)", tag, string(out), err)
+		}
 	}
-	return nil
+	return lastErr
 }
 
 // PullStats queries and resets per-user uplink/downlink counters via xray api statsquery.
