@@ -1,7 +1,7 @@
 -- AtlasVPN Migration 002: Multi-Route (1 Iran Edge -> N Foreign Exits on dedicated ports)
 
 CREATE TABLE IF NOT EXISTS node_routes (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     iran_node_id UUID NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     foreign_node_id UUID NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
