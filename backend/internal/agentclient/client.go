@@ -85,7 +85,8 @@ type UserTraffic struct {
 }
 
 type StatsResponse struct {
-	Users []UserTraffic `json:"users"`
+	Users          []UserTraffic `json:"users"`
+	NodeTotalBytes int64         `json:"node_total_bytes"`
 }
 
 func (c *Client) baseURL(node *models.Node) string {
@@ -179,4 +180,46 @@ func (c *Client) KillSwitch(ctx context.Context, node *models.Node, enable bool)
 
 func (c *Client) RestartXray(ctx context.Context, node *models.Node) error {
 	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/restart", nil, nil)
+}
+
+type OnlineIPsResponse struct {
+	Users map[string]map[string]int64 `json:"users"`
+}
+
+func (c *Client) PullOnlineIPs(ctx context.Context, node *models.Node) (*OnlineIPsResponse, error) {
+	var res OnlineIPsResponse
+	if err := c.doRequest(ctx, node, http.MethodGet, "/v1/xray/online", nil, &res); err != nil {
+		return nil, err
+	}
+	if res.Users == nil {
+		res.Users = map[string]map[string]int64{}
+	}
+	return &res, nil
+}
+
+func (c *Client) BlockSourceIPs(ctx context.Context, node *models.Node, ips []string) error {
+	payload := map[string][]string{"ips": ips}
+	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/block-ips", payload, nil)
+}
+
+type ProbeResult struct {
+	OK        bool   `json:"ok"`
+	LatencyMs int    `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
+type ProbeResponse struct {
+	Results map[string]ProbeResult `json:"results"`
+}
+
+func (c *Client) ProbeTargets(ctx context.Context, node *models.Node, targets []string) (*ProbeResponse, error) {
+	payload := map[string][]string{"targets": targets}
+	var res ProbeResponse
+	if err := c.doRequest(ctx, node, http.MethodPost, "/v1/probe", payload, &res); err != nil {
+		return nil, err
+	}
+	if res.Results == nil {
+		res.Results = map[string]ProbeResult{}
+	}
+	return &res, nil
 }

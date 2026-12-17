@@ -98,12 +98,14 @@ func main() {
 			r.Post("/auth/change-password", h.ChangePassword)
 
 			r.Get("/dashboard/stats", h.DashboardStats)
+			r.Get("/dashboard/traffic-chart", h.DashboardTrafficChart)
 
 			// Settings & Global Emergency Kill Switch
 			r.Get("/settings", h.GetSettings)
 			r.Put("/settings", h.UpdateSettings)
 			r.Post("/emergency/kill-all", h.EmergencyKillAll)
 			r.Post("/emergency/restore-all", h.EmergencyRestoreAll)
+			r.Get("/system/backup", h.DownloadBackup)
 
 			// Nodes (Iran Edge & Foreign Exit servers)
 			r.Get("/nodes", h.ListNodes)
@@ -136,6 +138,8 @@ func main() {
 			// Subscriptions
 			r.Get("/subscriptions", h.ListSubscriptions)
 			r.Post("/subscriptions", h.CreateSubscription)
+			r.Post("/subscriptions/bulk-extend", h.BulkExtendSubscriptions)
+			r.Post("/subscriptions/time-freeze", h.SetTimeFreeze)
 			r.Put("/subscriptions/{id}", h.UpdateSubscription)
 			r.Delete("/subscriptions/{id}", h.DeleteSubscription)
 			r.Post("/subscriptions/{id}/toggle", h.ToggleSubscription)

@@ -310,6 +310,36 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 		"outboundTag": "api",
 	})
 
+	// Collect VIP subscriptions with per-user Iran Direct routing enabled
+	var iranDirectUsers []string
+	if node.Role == "iran_edge" {
+		for _, sub := range activeSubs {
+			if sub.IranDirect {
+				iranDirectUsers = append(iranDirectUsers, sub.ID.String())
+			}
+		}
+	}
+
+	buildIranDirectRules := func() []map[string]any {
+		if len(iranDirectUsers) == 0 {
+			return nil
+		}
+		return []map[string]any{
+			{
+				"type":        "field",
+				"user":        iranDirectUsers,
+				"domain":      []string{"regexp:.*\\.ir$", "geosite:category-ir"},
+				"outboundTag": "direct",
+			},
+			{
+				"type":        "field",
+				"user":        iranDirectUsers,
+				"ip":          []string{"geoip:ir"},
+				"outboundTag": "direct",
+			},
+		}
+	}
+
 	if useMultiRoutes {
 		addedOutbounds := map[string]bool{}
 		for i, rt := range routes {
@@ -339,13 +369,15 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 			"tag":      "blocked",
 			"protocol": "blackhole",
 		})
-		// Insert private IP block right after api rule (before route forwarding rules)
+		// Insert private IP block + optional per-user Iran Direct rules right after api rule (before exit forwarding rules)
 		privateBlock := map[string]any{
 			"type":        "field",
 			"ip":          []string{"geoip:private"},
 			"outboundTag": "blocked",
 		}
-		routingRules = append([]map[string]any{routingRules[0], privateBlock}, routingRules[1:]...)
+		prefix := []map[string]any{routingRules[0], privateBlock}
+		prefix = append(prefix, buildIranDirectRules()...)
+		routingRules = append(prefix, routingRules[1:]...)
 	} else if node.Role == "iran_edge" && upstream != nil {
 		outbounds = append(outbounds, buildForeignOutbound("foreign-exit", upstream))
 		outbounds = append(outbounds, map[string]any{
@@ -363,7 +395,8 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 			"ip":          []string{"geoip:private"},
 			"outboundTag": "blocked",
 		})
-		// Forward all user traffic through the Foreign Exit tunnel
+		routingRules = append(routingRules, buildIranDirectRules()...)
+		// Forward all remaining user traffic through the Foreign Exit tunnel
 		routingRules = append(routingRules, map[string]any{
 			"type":        "field",
 			"inboundTag":  []string{"vless-in"},
@@ -408,13 +441,14 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 		"stats": map[string]any{},
 		"api": map[string]any{
 			"tag":      "api",
-			"services": []string{"HandlerService", "StatsService"},
+			"services": []string{"HandlerService", "StatsService", "RoutingService"},
 		},
 		"policy": map[string]any{
 			"levels": map[string]any{
 				"0": map[string]any{
 					"statsUserUplink":   true,
 					"statsUserDownlink": true,
+					"statsUserOnline":   true,
 				},
 			},
 			"system": map[string]any{
@@ -435,9 +469,37 @@ func BuildNodeConfig(node *models.Node, upstream *models.Node, activeSubs []mode
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
+// RegionToFlag converts a 2-letter ISO country/region code (e.g. "DE", "FR", "EU-Test") into a flag emoji (e.g. "🇩🇪", "🇫🇷", "🇪🇺").
+func RegionToFlag(region string) string {
+	code := ""
+	for _, r := range region {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			if r >= 'a' && r <= 'z' {
+				r = r - 'a' + 'A'
+			}
+			code += string(r)
+			if len(code) == 2 {
+				break
+			}
+		} else if len(code) > 0 {
+			break
+		}
+	}
+	if len(code) != 2 {
+		return "🌍"
+	}
+	if code == "UK" {
+		code = "GB"
+	}
+	return string([]rune{
+		rune(0x1F1E6) + rune(code[0]-'A'),
+		rune(0x1F1E6) + rune(code[1]-'A'),
+	})
+}
+
 // BuildVlessRealityURI generates a standard vless:// URI fully compatible with v2rayTun, v2rayNG, Hiddify, Shadowrocket.
 func BuildVlessRealityURI(node *models.Node, sub *models.Subscription) string {
-	remark := fmt.Sprintf("%s (%s)", node.Name, node.Region)
+	remark := fmt.Sprintf("🌊 Atlas - %s", RegionToFlag(node.Region))
 	return BuildVlessRealityURIWithPortAndRemark(node, sub, node.XrayPort, remark)
 }
 
@@ -466,6 +528,6 @@ func BuildVlessRealityURIWithPortAndRemark(node *models.Node, sub *models.Subscr
 		host,
 		port,
 		params.Encode(),
-		url.QueryEscape(remark),
+		url.PathEscape(remark),
 	)
 }

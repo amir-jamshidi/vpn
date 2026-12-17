@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="atlasBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <linearGradient id="atlasAccent" x1="14" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="55%" stop-color="#06b6d4" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#atlasBg)" stroke="url(#atlasAccent)" stroke-opacity="0.35" stroke-width="2" />
+  <path d="M18 44L32 16L46 44" stroke="url(#atlasAccent)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M15 38.5C21.5 34.5 27 34.5 32 37.5C37 40.5 42.5 40.5 49 36.5" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
+</svg>

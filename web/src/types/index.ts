@@ -32,6 +32,8 @@ export interface NodeRouteItem {
   traffic_multiplier: number;
   is_active: boolean;
   priority: number;
+  last_latency_ms: number;
+  last_checked_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -60,6 +62,7 @@ export interface NodeItem {
   ram_percent: number;
   disk_percent: number;
   active_connections: number;
+  total_traffic_bytes: number;
 }
 
 export interface SubscriptionItem {
@@ -76,6 +79,9 @@ export interface SubscriptionItem {
   traffic_multiplier: number;
   expires_at: string | null;
   max_connections: number;
+  last_online_at: string | null;
+  online_ip_count: number;
+  iran_direct: boolean;
   note: string;
   sub_url: string;
   created_at: string;
@@ -99,9 +105,31 @@ export interface DashboardStats {
   killed_nodes: number;
   total_raw_traffic_bytes: number;
   total_billed_bytes: number;
+  iran_total_traffic_bytes: number;
+  foreign_total_traffic_bytes: number;
   global_kill_switch: boolean;
+  time_frozen: boolean;
+  time_frozen_at: string | null;
   global_multiplier: number;
   recent_alerts: AlertEvent[];
+}
+
+export interface PlanItem {
+  id: string;
+  name: string;
+  description: string;
+  data_limit_bytes: number;
+  duration_days: number;
+  price: number;
+  traffic_multiplier: number;
+  max_connections: number;
+  is_active: boolean;
+}
+
+export interface TrafficChartPoint {
+  date: string;
+  raw_bytes: number;
+  billed_bytes: number;
 }
 
 export interface PublicSubInfo {

@@ -6,6 +6,8 @@ import { z } from "zod";
 import {
   Activity,
   ArrowLeft,
+  Check,
+  Copy,
   Network,
   Pencil,
   Plus,
@@ -14,18 +16,21 @@ import {
   RotateCcw,
   Save,
   Server,
+  Terminal,
   Trash2,
   UploadCloud,
 } from "lucide-react";
 import { api } from "@/api/client";
 import type { NodeItem, NodeRouteItem } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Badge, Card, CardContent, CardHeader, CardTitle, Input, Modal } from "@/components/ui/primitives";
+import { Card, CardContent, CardHeader, CardTitle, Input, Modal, PageLoader, StatusDot } from "@/components/ui/primitives";
+import { useToast } from "@/components/ui/toast";
+import { copyToClipboard, formatBytes } from "@/lib/utils";
 
 const nodeFormSchema = z.object({
   name: z.string().min(2, "نام سرور الزامی است"),
   role: z.enum(["iran_edge", "foreign_exit"]),
-  region: z.string().min(2, "کد منطقه (مثلاً IR یا FR)"),
+  region: z.string().min(2, "کد منطقه (مثلاً IR یا DE)"),
   public_ip: z.string().min(7, "آی‌پی معتبر وارد کنید"),
   domain: z.string().optional(),
   agent_port: z.coerce.number().int().min(1).max(65535),
@@ -53,13 +58,45 @@ type RouteFormValues = z.infer<typeof routeFormSchema>;
 
 const SUGGESTED_PORTS = [443, 2053, 2083, 5443, 8444, 8445, 9443, 10443, 20443, 25443];
 
+function regionToFlag(region?: string): string {
+  if (!region) return "🌍";
+  const match = region.toUpperCase().match(/[A-Z]{2}/);
+  if (!match) return "🌍";
+  const code = match[0] === "UK" ? "GB" : match[0];
+  return String.fromCodePoint(
+    0x1f1e6 + (code.charCodeAt(0) - 65),
+    0x1f1e6 + (code.charCodeAt(1) - 65)
+  );
+}
+
+function buildRouteDisplayName(iranRegion?: string, foreignRegion?: string): string {
+  const ir = (iranRegion || "IR").toUpperCase().slice(0, 2);
+  return `🌊 Atlas - ${ir} -> ${regionToFlag(foreignRegion)}`;
+}
+
+function nodeStatusDot(status?: NodeItem["status"]) {
+  switch (status) {
+    case "online":
+      return <StatusDot tone="online" label="آنلاین" pulse />;
+    case "degraded":
+      return <StatusDot tone="warning" label="ناپایدار" />;
+    case "killed":
+      return <StatusDot tone="danger" label="خاموشی اضطراری" />;
+    default:
+      return <StatusDot tone="danger" label="آفلاین" />;
+  }
+}
+
 export function NodesPage() {
   const qc = useQueryClient();
+  const { toast } = useToast();
   const [openAdd, setOpenAdd] = useState(false);
   const [editingNode, setEditingNode] = useState<NodeItem | null>(null);
+  const [setupNode, setSetupNode] = useState<NodeItem | null>(null);
   const [openRouteModal, setOpenRouteModal] = useState(false);
   const [editingRoute, setEditingRoute] = useState<NodeRouteItem | null>(null);
-  const [msg, setMsg] = useState<string>("");
+  const [copiedId, setCopiedId] = useState<string>("");
+  const [checkingAll, setCheckingAll] = useState(false);
 
   const { data: nodes = [], isLoading } = useQuery<NodeItem[]>({
     queryKey: ["nodes"],
@@ -75,6 +112,30 @@ export function NodesPage() {
 
   const iranNodes = nodes.filter((n) => n.role === "iran_edge");
   const foreignNodes = nodes.filter((n) => n.role === "foreign_exit");
+
+  const handleCopy = async (text: string, id: string, message: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedId(id);
+      toast(message, "success");
+      setTimeout(() => setCopiedId((prev) => (prev === id ? "" : prev)), 2000);
+    } else {
+      toast("امکان کپی خودکار نبود", "error");
+    }
+  };
+
+  const checkAllNodes = async () => {
+    if (nodes.length === 0) return;
+    setCheckingAll(true);
+    try {
+      await Promise.allSettled(nodes.map((n) => api.post(`/nodes/${n.id}/check`, {})));
+      qc.invalidateQueries({ queryKey: ["nodes"] });
+      qc.invalidateQueries({ queryKey: ["routes"] });
+      toast("سلامت همه سرورها بررسی شد", "success");
+    } finally {
+      setCheckingAll(false);
+    }
+  };
 
   // --- Node Create / Edit Form ---
   const {
@@ -192,20 +253,20 @@ export function NodesPage() {
       qc.invalidateQueries({ queryKey: ["nodes"] });
       qc.invalidateQueries({ queryKey: ["routes"] });
       setOpenAdd(false);
+      const wasEdit = !!editingNode;
       setEditingNode(null);
       reset();
-      if (editingNode) {
-        setMsg(
-          res.synced
-            ? "تغییرات سرور ذخیره شد و کانفیگ Xray به‌صورت خودکار سینک شد."
-            : "تغییرات سرور ذخیره شد (برای اعمال روی نود، سینک کانفیگ را بزنید)."
+      if (wasEdit) {
+        toast(
+          res.synced ? "سرور ذخیره و خودکار سینک شد" : "سرور ذخیره شد (سینک دستی نیاز است)",
+          res.synced ? "success" : "info"
         );
       } else {
-        setMsg("سرور جدید با کلیدهای Reality اختصاصی ساخته شد.");
+        toast("سرور جدید ثبت شد", "success");
       }
     },
     onError: (err: any) => {
-      setMsg(err.response?.data?.error || "خطا در ذخیره سرور");
+      toast(err.response?.data?.error || "خطا در ذخیره سرور", "error");
     },
   });
 
@@ -230,14 +291,14 @@ export function NodesPage() {
   };
 
   const openCreateRouteModal = () => {
-    const defaultIran = iranNodes[0]?.id || "";
+    const defaultIran = iranNodes[0];
     const defaultForeign = foreignNodes[0];
     setEditingRoute(null);
     routeForm.reset({
-      name: defaultForeign ? `🇮🇷➔🌍 ${defaultForeign.name}` : "",
-      iran_node_id: defaultIran,
+      name: buildRouteDisplayName(defaultIran?.region, defaultForeign?.region),
+      iran_node_id: defaultIran?.id || "",
       foreign_node_id: defaultForeign?.id || "",
-      listen_port: pickNextFreePort(defaultIran),
+      listen_port: pickNextFreePort(defaultIran?.id || ""),
       traffic_multiplier: 1.0,
       priority: routes.length * 10,
       is_active: true,
@@ -271,14 +332,13 @@ export function NodesPage() {
       qc.invalidateQueries({ queryKey: ["nodes"] });
       setOpenRouteModal(false);
       setEditingRoute(null);
-      setMsg(
-        res.synced
-          ? "مسیر تانل ذخیره شد و سرور ایران به‌صورت خودکار سینک شد."
-          : `مسیر ذخیره شد اما سینک سرور ایران هشدار داد: ${res.sync_warning || "بررسی کنید"}`
+      toast(
+        res.synced ? "مسیر ذخیره و سرور ایران سینک شد" : "مسیر ذخیره شد (سینک نیاز به بررسی دارد)",
+        res.synced ? "success" : "info"
       );
     },
     onError: (err: any) => {
-      setMsg(err.response?.data?.error || "خطا در ثبت مسیر تانل (احتمالاً پورت روی سرور ایران تکراری است)");
+      toast(err.response?.data?.error || "خطا در ثبت مسیر (احتمالاً پورت تکراری است)", "error");
     },
   });
 
@@ -298,10 +358,10 @@ export function NodesPage() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["routes"] });
-      setMsg("وضعیت مسیر به‌روزرسانی و روی سرور ایران سینک شد.");
+      toast("وضعیت مسیر به‌روزرسانی شد", "success");
     },
     onError: (err: any) => {
-      setMsg(err.response?.data?.error || "خطا در تغییر وضعیت مسیر");
+      toast(err.response?.data?.error || "خطا در تغییر وضعیت مسیر", "error");
     },
   });
 
@@ -309,10 +369,10 @@ export function NodesPage() {
     mutationFn: async (id: string) => (await api.delete(`/routes/${id}`)).data,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["routes"] });
-      setMsg("مسیر حذف شد و سرور ایران سینک شد.");
+      toast("مسیر حذف و سرور ایران سینک شد", "success");
     },
     onError: (err: any) => {
-      setMsg(err.response?.data?.error || "خطا در حذف مسیر");
+      toast(err.response?.data?.error || "خطا در حذف مسیر", "error");
     },
   });
 
@@ -324,24 +384,34 @@ export function NodesPage() {
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: ["nodes"] });
       qc.invalidateQueries({ queryKey: ["routes"] });
-      setMsg(`عملیات ${vars.action} با موفقیت انجام شد.`);
+      const labels: Record<string, string> = {
+        check: "سلامت سرور بررسی شد",
+        sync: "کانفیگ با موفقیت سینک شد",
+        restart: "Xray ری‌استارت شد",
+        kill: "وضعیت Kill Switch تغییر کرد",
+        delete: "سرور حذف شد",
+      };
+      toast(labels[vars.action] || "عملیات انجام شد", "success");
     },
     onError: (err: any) => {
-      setMsg(err.response?.data?.error || "خطا در ارتباط با Node Agent");
+      toast(err.response?.data?.error || "خطا در ارتباط با Node Agent", "error");
     },
   });
 
-  const statusBadge = (status?: NodeItem["status"]) => {
-    switch (status) {
-      case "online":
-        return <Badge variant="success">آنلاین</Badge>;
-      case "degraded":
-        return <Badge variant="warning">ناپایدار</Badge>;
-      case "killed":
-        return <Badge variant="danger">Kill Switch</Badge>;
-      default:
-        return <Badge variant="danger">آفلاین</Badge>;
-    }
+  const buildSetupSnippet = (node: NodeItem) => {
+    const roleLabel = node.role === "iran_edge" ? "Iran Edge Relay" : "Foreign Exit";
+    return [
+      `# ${roleLabel}: ${node.name} (${node.public_ip})`,
+      `# 1. آماده‌سازی اوبونتو 24 (Docker + BBR + MTU 1380):`,
+      `bash /opt/atlasvpn/deploy/scripts/setup-ubuntu24.sh`,
+      ``,
+      `# 2. مقادیر فایل .env روی نود:`,
+      `AGENT_PORT=${node.agent_port}`,
+      `AGENT_TOKEN=${node.agent_token || "<AGENT_TOKEN>"}`,
+      ``,
+      `# 3. اجرای کانتینر Agent (پس از کپی گواهی‌های ca.crt / node.crt / node.key در ./certs):`,
+      `docker compose up -d`,
+    ].join("\n");
   };
 
   return (
@@ -349,107 +419,145 @@ export function NodesPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold">مدیریت سرورها و مسیرهای تانل</h2>
-          <p className="text-sm text-zinc-400 mt-1">
-            سرورهای ایران (Edge Relay) می‌توانند همزمان روی پورت‌های مختلف به چندین سرور خارج (Exit) متصل شوند.
+          <h2 className="text-xl font-bold text-white">سرورها و مسیرهای تانل</h2>
+          <p className="text-xs text-zinc-500 mt-1">
+            مدیریت نودهای ایران و خارج و اتصال همزمان چند خروجی به یک سرور ایران
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={openCreateRouteModal} disabled={iranNodes.length === 0 || foreignNodes.length === 0}>
-            <Network className="h-4 w-4" />
-            افزودن مسیر جدید
+          <Button variant="outline" size="sm" onClick={checkAllNodes} disabled={checkingAll || nodes.length === 0}>
+            <Activity className={`h-3.5 w-3.5 ${checkingAll ? "animate-pulse text-sky-400" : ""}`} />
+            تست همه
           </Button>
-          <Button onClick={openCreateNodeModal}>
-            <Plus className="h-4 w-4" />
-            افزودن سرور جدید
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={openCreateRouteModal}
+            disabled={iranNodes.length === 0 || foreignNodes.length === 0}
+          >
+            <Network className="h-3.5 w-3.5" />
+            مسیر جدید
+          </Button>
+          <Button size="sm" onClick={openCreateNodeModal}>
+            <Plus className="h-3.5 w-3.5" />
+            افزودن سرور
           </Button>
         </div>
       </div>
 
-      {msg && (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-xs text-emerald-400 flex justify-between">
-          <span>{msg}</span>
-          <button onClick={() => setMsg("")} className="text-zinc-500 hover:text-white cursor-pointer">
-            بستن
-          </button>
-        </div>
-      )}
-
       {/* Nodes Grid */}
       {isLoading ? (
-        <div className="py-12 text-center text-zinc-400">در حال دریافت لیست سرورها...</div>
+        <PageLoader label="در حال دریافت لیست سرورها..." />
       ) : nodes.length === 0 ? (
         <Card>
-          <CardContent className="py-12 text-center text-zinc-400">
-            هنوز سروری ثبت نشده است. ابتدا سرور <strong>خارج (Foreign Exit)</strong> و سپس سرور{" "}
-            <strong>ایران (Iran Edge)</strong> را اضافه کنید.
+          <CardContent className="py-12 text-center text-sm text-zinc-400">
+            هنوز سروری ثبت نشده است. با دکمه «افزودن سرور» اولین سرور را اضافه کنید.
           </CardContent>
         </Card>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {nodes.map((node) => (
-            <Card key={node.id} className={node.is_killed ? "border-red-500/40" : ""}>
-              <CardHeader className="flex flex-row items-start justify-between pb-3">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Server className="h-4 w-4 text-emerald-400" />
-                    <CardTitle>{node.name}</CardTitle>
-                    <Badge variant={node.role === "iran_edge" ? "secondary" : "default"}>
-                      {node.role === "iran_edge" ? "ایران (Edge)" : "خارج (Exit)"}
-                    </Badge>
-                    {statusBadge(node.status)}
-                    {!node.is_active && <Badge variant="warning">غیرفعال</Badge>}
+            <Card key={node.id} className={node.is_killed ? "border-red-500/35" : ""}>
+              <CardHeader className="flex flex-row items-start justify-between gap-3 pb-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-base leading-none">{regionToFlag(node.region)}</span>
+                    <CardTitle className="text-base truncate">{node.name}</CardTitle>
+                    {nodeStatusDot(node.status)}
                   </div>
-                  <p className="text-xs text-zinc-400 font-mono" dir="ltr">
-                    {node.public_ip}:{node.xray_port} • Agent :{node.agent_port} • {node.region}
+                  <p className="text-xs text-zinc-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span>{node.role === "iran_edge" ? "ایران (Edge)" : "خارج (Exit)"}</span>
+                    <span>•</span>
+                    <span className="font-mono tabular" dir="ltr">
+                      {node.public_ip}:{node.xray_port}
+                    </span>
+                    {node.traffic_multiplier !== 1 && (
+                      <>
+                        <span>•</span>
+                        <span className="text-amber-400 font-mono tabular" dir="ltr">
+                          {node.traffic_multiplier}x
+                        </span>
+                      </>
+                    )}
+                    {!node.is_active && <span className="text-amber-400">• غیرفعال</span>}
                   </p>
                   {node.upstream_node_name && (
-                    <p className="text-xs text-sky-400">مسیر پیش‌فرض به: {node.upstream_node_name}</p>
+                    <p className="text-[11px] text-sky-400/90">خروجی پیش‌فرض: {node.upstream_node_name}</p>
                   )}
                 </div>
-                <Badge variant="warning" className="font-mono" dir="ltr">
-                  {node.traffic_multiplier}x
-                </Badge>
+
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title="دستور نصب Agent"
+                  onClick={() => setSetupNode(node)}
+                >
+                  <Terminal className="h-4 w-4" />
+                </Button>
               </CardHeader>
 
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-4 gap-2 rounded-lg bg-zinc-950/80 p-3 text-center text-xs">
+                <div className="grid grid-cols-5 gap-2 rounded-xl bg-white/[0.025] p-3 text-center text-xs">
                   <div>
-                    <div className="text-zinc-500">پینگ/تونل</div>
-                    <div className="font-mono font-semibold mt-0.5" dir="ltr">
+                    <div className="text-[11px] text-zinc-500">پینگ</div>
+                    <div className="font-mono font-semibold mt-0.5 tabular text-zinc-100" dir="ltr">
                       {node.last_latency_ms} ms
                     </div>
                   </div>
                   <div>
-                    <div className="text-zinc-500">CPU</div>
-                    <div className="font-mono font-semibold mt-0.5" dir="ltr">
-                      {node.cpu_percent.toFixed(1)}%
+                    <div className="text-[11px] text-zinc-500">مصرف کل</div>
+                    <div className="font-mono font-semibold mt-0.5 tabular text-sky-400" dir="ltr">
+                      {formatBytes(node.total_traffic_bytes)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-zinc-500">RAM</div>
-                    <div className="font-mono font-semibold mt-0.5" dir="ltr">
-                      {node.ram_percent.toFixed(1)}%
+                    <div className="text-[11px] text-zinc-500">CPU</div>
+                    <div className="font-mono font-semibold mt-0.5 tabular text-zinc-100" dir="ltr">
+                      {node.cpu_percent.toFixed(0)}%
                     </div>
                   </div>
                   <div>
-                    <div className="text-zinc-500">دیسک</div>
-                    <div className="font-mono font-semibold mt-0.5" dir="ltr">
-                      {node.disk_percent.toFixed(1)}%
+                    <div className="text-[11px] text-zinc-500">RAM</div>
+                    <div className="font-mono font-semibold mt-0.5 tabular text-zinc-100" dir="ltr">
+                      {node.ram_percent.toFixed(0)}%
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-zinc-500">دیسک</div>
+                    <div
+                      className={`font-mono font-semibold mt-0.5 tabular ${
+                        node.disk_percent > 85 ? "text-amber-400" : "text-zinc-100"
+                      }`}
+                      dir="ltr"
+                    >
+                      {node.disk_percent.toFixed(0)}%
                     </div>
                   </div>
                 </div>
 
                 {node.agent_token && (
-                  <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-400 flex items-center justify-between gap-2">
-                    <span className="shrink-0">Agent Token:</span>
-                    <code className="truncate font-mono text-zinc-300" dir="ltr">
+                  <div className="rounded-xl bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-500 flex items-center justify-between gap-2">
+                    <span className="shrink-0">Token</span>
+                    <code className="truncate font-mono text-zinc-400" dir="ltr">
                       {node.agent_token}
                     </code>
+                    <button
+                      onClick={() =>
+                        handleCopy(node.agent_token!, `tok-${node.id}`, "توکن Agent کپی شد")
+                      }
+                      className="shrink-0 rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
+                      title="کپی توکن"
+                    >
+                      {copiedId === `tok-${node.id}` ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                   <Button size="sm" variant="outline" onClick={() => openEditNodeModal(node)}>
                     <Pencil className="h-3.5 w-3.5" />
                     ویرایش
@@ -460,7 +568,7 @@ export function NodesPage() {
                     onClick={() => actionMut.mutate({ id: node.id, action: "check" })}
                   >
                     <Activity className="h-3.5 w-3.5" />
-                    تست سلامت
+                    سلامت
                   </Button>
                   <Button
                     size="sm"
@@ -468,15 +576,15 @@ export function NodesPage() {
                     onClick={() => actionMut.mutate({ id: node.id, action: "sync" })}
                   >
                     <UploadCloud className="h-3.5 w-3.5" />
-                    سینک کانفیگ
+                    سینک
                   </Button>
                   <Button
                     size="sm"
-                    variant="outline"
+                    variant="ghost"
+                    title="ری‌استارت Xray"
                     onClick={() => actionMut.mutate({ id: node.id, action: "restart" })}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    ری‌استارت Xray
                   </Button>
                   <Button
                     size="sm"
@@ -486,12 +594,13 @@ export function NodesPage() {
                     }
                   >
                     <Power className="h-3.5 w-3.5" />
-                    {node.is_killed ? "رفع Kill Switch" : "خاموشی اضطراری"}
+                    {node.is_killed ? "روشن کردن" : "توقف"}
                   </Button>
                   <Button
-                    size="sm"
+                    size="icon"
                     variant="ghost"
-                    className="text-red-400 hover:text-red-300 mr-auto"
+                    className="text-zinc-500 hover:text-red-400 mr-auto"
+                    title="حذف سرور"
                     onClick={() => {
                       if (confirm(`سرور ${node.name} حذف شود؟`)) {
                         actionMut.mutate({ id: node.id, action: "delete" });
@@ -507,75 +616,89 @@ export function NodesPage() {
         </div>
       )}
 
-      {/* Multi-Route Section (1 Iran Edge -> N Foreign Exits) */}
+      {/* Multi-Route Section */}
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
           <div>
-            <CardTitle className="flex items-center gap-2 text-lg">
-              <Network className="h-5 w-5 text-sky-400" />
-              مسیرهای چندگانه (Multi-Route: ۱ سرور ایران ➔ چند سرور خارج)
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Network className="h-4 w-4 text-sky-400" />
+              مسیرهای تانل (۱ سرور ایران ➔ چند سرور خارج)
             </CardTitle>
-            <p className="text-xs text-zinc-400 mt-1">
-              هر مسیر فعال به‌صورت خودکار یک لینک جدا در اشتراک <code className="text-zinc-300">v2rayTun</code> کاربر
-              می‌سازد و روی پورت اختصاصی سرور ایران گوش می‌دهد.
+            <p className="text-xs text-zinc-500 mt-1">
+              هر مسیر فعال به‌صورت خودکار یک لوکیشن جدا در اشتراک کاربران می‌سازد.
             </p>
           </div>
           <Button
             size="sm"
+            variant="outline"
             onClick={openCreateRouteModal}
             disabled={iranNodes.length === 0 || foreignNodes.length === 0}
           >
-            <Plus className="h-4 w-4" />
-            افزودن مسیر جدید
+            <Plus className="h-3.5 w-3.5" />
+            افزودن مسیر
           </Button>
         </CardHeader>
         <CardContent>
           {routes.length === 0 ? (
-            <div className="py-8 text-center text-sm text-zinc-400">
-              هنوز مسیر اختصاصی ثبت نشده است. با دکمه «افزودن مسیر جدید» می‌توانید یک سرور ایران را همزمان به چندین سرور
-              خارج متصل کنید.
+            <div className="py-8 text-center text-xs text-zinc-500">
+              هنوز مسیری ثبت نشده است.
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="divide-y divide-white/[0.05]">
               {routes.map((rt) => (
                 <div
                   key={rt.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 px-4 py-3"
+                  className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-1"
                 >
                   <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <span className="font-semibold text-sm text-zinc-100">{rt.name}</span>
-                      <Badge variant={rt.is_active ? "success" : "warning"}>
-                        {rt.is_active ? "فعال" : "غیرفعال"}
-                      </Badge>
-                      {statusBadge(rt.foreign_status)}
-                      <Badge variant="secondary" className="font-mono" dir="ltr">
-                        {rt.traffic_multiplier}x
-                      </Badge>
+                      <StatusDot
+                        tone={rt.is_active && rt.foreign_status === "online" ? "online" : rt.is_active ? "warning" : "neutral"}
+                        label={!rt.is_active ? "غیرفعال" : rt.foreign_status === "online" ? "فعال" : "خارج آفلاین"}
+                      />
+                      {rt.last_latency_ms > 0 && (
+                        <span
+                          className={`text-[11px] font-mono tabular ${
+                            rt.last_latency_ms < 150
+                              ? "text-emerald-400"
+                              : rt.last_latency_ms < 300
+                                ? "text-amber-400"
+                                : "text-red-400"
+                          }`}
+                          dir="ltr"
+                        >
+                          {rt.last_latency_ms} ms
+                        </span>
+                      )}
+                      {rt.traffic_multiplier !== 1 && (
+                        <span className="text-[11px] font-mono text-amber-400" dir="ltr">
+                          {rt.traffic_multiplier}x
+                        </span>
+                      )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 font-mono" dir="ltr">
-                      <span className="text-emerald-400">
-                        {rt.iran_node_name} ({rt.iran_public_ip}:{rt.listen_port})
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 font-mono tabular" dir="ltr">
+                      <span className="text-zinc-300">
+                        {rt.iran_node_name} :{rt.listen_port}
                       </span>
-                      <ArrowLeft className="h-3.5 w-3.5 rotate-180 text-zinc-500" />
+                      <ArrowLeft className="h-3 w-3 rotate-180 text-zinc-600" />
                       <span className="text-sky-400">
-                        {rt.foreign_node_name} ({rt.foreign_region})
+                        {regionToFlag(rt.foreign_region)} {rt.foreign_node_name}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={() => toggleRouteMut.mutate(rt)}>
-                      {rt.is_active ? "غیرفعال‌سازی" : "فعال‌سازی"}
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" variant="ghost" onClick={() => toggleRouteMut.mutate(rt)}>
+                      {rt.is_active ? "غیرفعال" : "فعال"}
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => openEditRouteModal(rt)}>
+                    <Button size="sm" variant="ghost" onClick={() => openEditRouteModal(rt)}>
                       <Pencil className="h-3.5 w-3.5" />
-                      ویرایش
                     </Button>
                     <Button
-                      size="sm"
+                      size="icon"
                       variant="ghost"
-                      className="text-red-400 hover:text-red-300"
+                      className="text-zinc-500 hover:text-red-400"
                       onClick={() => {
                         if (confirm(`مسیر «${rt.name}» حذف شود؟`)) {
                           deleteRouteMut.mutate(rt.id);
@@ -591,6 +714,48 @@ export function NodesPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Setup Command Modal */}
+      <Modal
+        open={!!setupNode}
+        onClose={() => setSetupNode(null)}
+        title={`دستور راه‌اندازی: ${setupNode?.name || ""}`}
+      >
+        {setupNode && (
+          <div className="space-y-4">
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              این مقادیر و دستورات آماده برای نصب سریع Node Agent روی سرور{" "}
+              <span className="font-mono text-zinc-200" dir="ltr">
+                {setupNode.public_ip}
+              </span>{" "}
+              هستند:
+            </p>
+            <pre
+              className="rounded-xl border border-white/10 bg-zinc-950 p-4 text-[11px] font-mono text-zinc-300 overflow-x-auto leading-relaxed"
+              dir="ltr"
+            >
+              {buildSetupSnippet(setupNode)}
+            </pre>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setSetupNode(null)}>
+                بستن
+              </Button>
+              <Button
+                onClick={() =>
+                  handleCopy(buildSetupSnippet(setupNode), `setup-${setupNode.id}`, "دستور نصب کپی شد")
+                }
+              >
+                {copiedId === `setup-${setupNode.id}` ? (
+                  <Check className="h-4 w-4" />
+                ) : (
+                  <Copy className="h-4 w-4" />
+                )}
+                کپی دستور نصب
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Add / Edit Node Modal */}
       <Modal
@@ -613,7 +778,7 @@ export function NodesPage() {
               <select
                 {...register("role")}
                 disabled={!!editingNode}
-                className="flex h-10 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 disabled:opacity-60"
+                className="flex h-10 w-full rounded-xl border border-white/10 bg-zinc-950/75 px-3 text-sm text-zinc-100 disabled:opacity-60"
               >
                 <option value="foreign_exit">سرور خارج (Foreign Exit)</option>
                 <option value="iran_edge">سرور ایران (Iran Edge Relay)</option>
@@ -623,32 +788,32 @@ export function NodesPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs text-zinc-400">IP عمومی سرور</label>
+              <label className="text-xs text-zinc-400">IP عمومی</label>
               <Input {...register("public_ip")} placeholder="1.2.3.4" dir="ltr" />
               {errors.public_ip && <p className="text-xs text-red-400">{errors.public_ip.message}</p>}
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-zinc-400">کد منطقه</label>
-              <Input {...register("region")} placeholder="IR / FR / DE / NL" dir="ltr" />
+              <label className="text-xs text-zinc-400">کد کشور (۲ حرفی)</label>
+              <Input {...register("region")} placeholder="DE / FR / NL / IR" dir="ltr" />
             </div>
           </div>
 
           <div className="space-y-1">
             <label className="text-xs text-zinc-400">دامنه (اختیاری)</label>
-            <Input {...register("domain")} placeholder="مثلاً ir1.example.com (خالی = استفاده از IP)" dir="ltr" />
+            <Input {...register("domain")} placeholder="خالی = استفاده از IP" dir="ltr" />
           </div>
 
           {(editingNode ? editingNode.role === "iran_edge" : selectedRole === "iran_edge") && (
             <div className="space-y-1">
-              <label className="text-xs text-zinc-400">سرور خروجی پیش‌فرض (Upstream Foreign Exit)</label>
+              <label className="text-xs text-zinc-400">سرور خروجی پیش‌فرض</label>
               <select
                 {...register("upstream_node_id")}
-                className="flex h-10 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100"
+                className="flex h-10 w-full rounded-xl border border-white/10 bg-zinc-950/75 px-3 text-sm text-zinc-100"
               >
                 <option value="">-- انتخاب سرور خارج --</option>
                 {foreignNodes.map((fn) => (
                   <option key={fn.id} value={fn.id}>
-                    {fn.name} ({fn.public_ip})
+                    {regionToFlag(fn.region)} {fn.name} ({fn.public_ip})
                   </option>
                 ))}
               </select>
@@ -677,14 +842,14 @@ export function NodesPage() {
             </div>
             <div className="space-y-1">
               <label className="text-xs text-zinc-400">Agent Token</label>
-              <Input {...register("agent_token")} placeholder="خالی = بدون تغییر / خودکار" dir="ltr" />
+              <Input {...register("agent_token")} placeholder="خالی = خودکار" dir="ltr" />
             </div>
           </div>
 
           {editingNode && (
             <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
               <input type="checkbox" {...register("is_active")} className="rounded border-zinc-700" />
-              سرور فعال باشد (در لیست اشتراک کاربران نمایش داده شود)
+              سرور فعال باشد
             </label>
           )}
 
@@ -714,12 +879,12 @@ export function NodesPage() {
           setOpenRouteModal(false);
           setEditingRoute(null);
         }}
-        title={editingRoute ? `ویرایش مسیر: ${editingRoute.name}` : "افزودن مسیر تانل جدید (ایران ➔ خارج)"}
+        title={editingRoute ? `ویرایش مسیر: ${editingRoute.name}` : "افزودن مسیر تانل جدید"}
       >
         <form onSubmit={routeForm.handleSubmit((d) => saveRouteMut.mutate(d))} className="space-y-4">
           <div className="space-y-1">
-            <label className="text-xs text-zinc-400">نام نمایشی در اپلیکیشن کاربر (v2rayTun)</label>
-            <Input {...routeForm.register("name")} placeholder="مثلاً 🇮🇷➔🇩🇪 آلمان ۱" />
+            <label className="text-xs text-zinc-400">نام نمایشی در اپلیکیشن کاربر</label>
+            <Input {...routeForm.register("name")} placeholder="🌊 Atlas - IR -> 🇩🇪" />
             {routeForm.formState.errors.name && (
               <p className="text-xs text-red-400">{routeForm.formState.errors.name.message}</p>
             )}
@@ -727,27 +892,44 @@ export function NodesPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs text-zinc-400">سرور ایران (ورودی کاربر)</label>
+              <label className="text-xs text-zinc-400">سرور ایران</label>
               <select
-                {...routeForm.register("iran_node_id")}
-                className="flex h-10 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100"
+                {...routeForm.register("iran_node_id", {
+                  onChange: (e) => {
+                    if (!editingRoute) {
+                      const ir = iranNodes.find((n) => n.id === e.target.value);
+                      const fg = foreignNodes.find((n) => n.id === routeForm.getValues("foreign_node_id"));
+                      routeForm.setValue("name", buildRouteDisplayName(ir?.region, fg?.region));
+                      routeForm.setValue("listen_port", pickNextFreePort(e.target.value));
+                    }
+                  },
+                })}
+                className="flex h-10 w-full rounded-xl border border-white/10 bg-zinc-950/75 px-3 text-sm text-zinc-100"
               >
                 {iranNodes.map((n) => (
                   <option key={n.id} value={n.id}>
-                    {n.name} ({n.public_ip})
+                    {regionToFlag(n.region)} {n.name}
                   </option>
                 ))}
               </select>
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-zinc-400">سرور خارج (خروجی اینترنت)</label>
+              <label className="text-xs text-zinc-400">سرور خارج</label>
               <select
-                {...routeForm.register("foreign_node_id")}
-                className="flex h-10 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100"
+                {...routeForm.register("foreign_node_id", {
+                  onChange: (e) => {
+                    if (!editingRoute) {
+                      const ir = iranNodes.find((n) => n.id === routeForm.getValues("iran_node_id"));
+                      const fg = foreignNodes.find((n) => n.id === e.target.value);
+                      routeForm.setValue("name", buildRouteDisplayName(ir?.region, fg?.region));
+                    }
+                  },
+                })}
+                className="flex h-10 w-full rounded-xl border border-white/10 bg-zinc-950/75 px-3 text-sm text-zinc-100"
               >
                 {foreignNodes.map((n) => (
                   <option key={n.id} value={n.id}>
-                    {n.name} ({n.region})
+                    {regionToFlag(n.region)} {n.name}
                   </option>
                 ))}
               </select>
@@ -756,7 +938,7 @@ export function NodesPage() {
 
           <div className="grid grid-cols-3 gap-3">
             <div className="space-y-1">
-              <label className="text-xs text-zinc-400">پورت روی سرور ایران</label>
+              <label className="text-xs text-zinc-400">پورت روی ایران</label>
               <Input type="number" {...routeForm.register("listen_port")} dir="ltr" />
             </div>
             <div className="space-y-1">
@@ -764,7 +946,7 @@ export function NodesPage() {
               <Input type="number" step="0.1" {...routeForm.register("traffic_multiplier")} dir="ltr" />
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-zinc-400">اولویت نمایش</label>
+              <label className="text-xs text-zinc-400">اولویت</label>
               <Input type="number" {...routeForm.register("priority")} dir="ltr" />
             </div>
           </div>
@@ -773,11 +955,6 @@ export function NodesPage() {
             <input type="checkbox" {...routeForm.register("is_active")} className="rounded border-zinc-700" />
             مسیر فعال باشد
           </label>
-
-          <p className="rounded-lg bg-zinc-950/80 border border-zinc-800 px-3 py-2 text-[11px] text-zinc-400">
-            نکته: هر پورت جدیدی که برای مسیر روی سرور ایران انتخاب می‌کنید (غیر از 443)، مطمئن شوید در فایروال سرور
-            ایران باز باشد (مثلاً <code dir="ltr">ufw allow 2053/tcp</code>).
-          </p>
 
           <div className="flex justify-end gap-2 pt-2">
             <Button
@@ -792,7 +969,7 @@ export function NodesPage() {
             </Button>
             <Button type="submit" disabled={routeForm.formState.isSubmitting || saveRouteMut.isPending}>
               <Save className="h-4 w-4" />
-              {editingRoute ? "ذخیره و سینک" : "ساخت مسیر و سینک"}
+              {editingRoute ? "ذخیره و سینک" : "ساخت مسیر"}
             </Button>
           </div>
         </form>

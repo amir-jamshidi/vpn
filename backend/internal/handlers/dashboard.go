@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/atlasvpn/backend/internal/models"
 )
@@ -23,11 +25,14 @@ func (h *Handler) DashboardStats(w http.ResponseWriter, r *http.Request) {
 	_ = h.DB.Pool.QueryRow(ctx, `
 		SELECT COUNT(*),
 		       COUNT(*) FILTER (WHERE status = 'online'),
-		       COUNT(*) FILTER (WHERE is_killed = TRUE)
+		       COUNT(*) FILTER (WHERE is_killed = TRUE),
+		       COALESCE(SUM(total_traffic_bytes) FILTER (WHERE role = 'iran_edge'), 0),
+		       COALESCE(SUM(total_traffic_bytes) FILTER (WHERE role = 'foreign_exit'), 0)
 		FROM nodes
-	`).Scan(&stats.TotalNodes, &stats.OnlineNodes, &stats.KilledNodes)
+	`).Scan(&stats.TotalNodes, &stats.OnlineNodes, &stats.KilledNodes, &stats.IranTotalTrafficBytes, &stats.ForeignTotalTrafficBytes)
 
 	stats.GlobalMultiplier = h.VPN.GetGlobalMultiplier(ctx)
+	stats.TimeFrozen, stats.TimeFrozenAt = h.VPN.GetTimeFreezeState(ctx)
 
 	var ksRaw []byte
 	if err := h.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'global_kill_switch'`).Scan(&ksRaw); err == nil {
@@ -57,6 +62,45 @@ func (h *Handler) DashboardStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, stats)
+}
+
+func (h *Handler) DashboardTrafficChart(w http.ResponseWriter, r *http.Request) {
+	type DayPoint struct {
+		Date        string `json:"date"`
+		RawBytes    int64  `json:"raw_bytes"`
+		BilledBytes int64  `json:"billed_bytes"`
+	}
+
+	rows, err := h.DB.Pool.Query(r.Context(), `
+		WITH days AS (
+			SELECT generate_series(
+				(CURRENT_DATE - INTERVAL '6 days')::date,
+				CURRENT_DATE::date,
+				INTERVAL '1 day'
+			)::date AS day
+		)
+		SELECT to_char(d.day, 'YYYY-MM-DD') AS date,
+		       COALESCE(SUM(t.raw_bytes), 0)::bigint AS raw_bytes,
+		       COALESCE(SUM(t.billed_bytes), 0)::bigint AS billed_bytes
+		FROM days d
+		LEFT JOIN traffic_logs t ON t.recorded_at::date = d.day
+		GROUP BY d.day
+		ORDER BY d.day ASC
+	`)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+
+	points := make([]DayPoint, 0, 7)
+	for rows.Next() {
+		var p DayPoint
+		if rows.Scan(&p.Date, &p.RawBytes, &p.BilledBytes) == nil {
+			points = append(points, p)
+		}
+	}
+	writeJSON(w, http.StatusOK, points)
 }
 
 func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
@@ -116,4 +160,35 @@ func (h *Handler) EmergencyRestoreAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"global_kill_switch": false})
+}
+
+func (h *Handler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	exportTable := func(table string) json.RawMessage {
+		var raw []byte
+		q := fmt.Sprintf(`SELECT COALESCE(json_agg(t), '[]'::json) FROM %s t`, table)
+		if err := h.DB.Pool.QueryRow(ctx, q).Scan(&raw); err != nil {
+			return json.RawMessage("[]")
+		}
+		return json.RawMessage(raw)
+	}
+
+	payload := map[string]any{
+		"exported_at":     time.Now().UTC().Format(time.RFC3339),
+		"version":         "atlasvpn-v1",
+		"nodes":           exportTable("nodes"),
+		"node_routes":     exportTable("node_routes"),
+		"users":           exportTable("users"),
+		"plans":           exportTable("plans"),
+		"subscriptions":   exportTable("subscriptions"),
+		"system_settings": exportTable("system_settings"),
+	}
+
+	filename := fmt.Sprintf("atlas-backup-%s.json", time.Now().UTC().Format("20060102-1504"))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(payload)
 }

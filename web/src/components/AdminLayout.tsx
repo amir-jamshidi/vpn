@@ -1,89 +1,139 @@
+import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  Activity,
   KeyRound,
   LayoutDashboard,
   LogOut,
+  Menu,
   Server,
   Settings,
   ShieldAlert,
+  X,
 } from "lucide-react";
+import { AtlasLogo } from "@/components/AtlasLogo";
 import { cn } from "@/lib/utils";
 
 const navItems = [
   { to: "/", label: "داشبورد", icon: LayoutDashboard },
-  { to: "/nodes", label: "سرورها و تونل‌ها", icon: Server },
-  { to: "/subscriptions", label: "اشتراک‌ها", icon: KeyRound },
-  { to: "/settings", label: "تنظیمات و اضطراری", icon: Settings },
+  { to: "/nodes", label: "سرورها و مسیرها", icon: Server },
+  { to: "/subscriptions", label: "اشتراک‌ها و پلن‌ها", icon: KeyRound },
+  { to: "/settings", label: "تنظیمات", icon: Settings },
 ];
 
 export function AdminLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const logout = () => {
     localStorage.removeItem("atlasvpn_token");
     navigate("/login");
   };
 
-  return (
-    <div className="flex min-h-screen bg-zinc-950 text-zinc-100">
-      <aside className="sticky top-0 flex h-screen w-64 shrink-0 flex-col border-l border-zinc-800/80 bg-zinc-900/50 p-4">
-        <div className="mb-8 flex items-center gap-3 px-2 pt-2">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-            <Activity className="h-5 w-5" />
-          </div>
+  const sidebarContent = (
+    <>
+      <div className="mb-8 flex items-center justify-between px-2 pt-1">
+        <div className="flex items-center gap-3">
+          <AtlasLogo size={36} />
           <div>
-            <h1 className="text-base font-bold tracking-tight">AtlasVPN</h1>
-            <p className="text-xs text-zinc-400">پنل مدیریت مرکزی</p>
+            <h1 className="text-base font-bold tracking-tight text-white">Atlas</h1>
+            <p className="text-[11px] text-zinc-500">مرکز کنترل شبکه</p>
           </div>
         </div>
+        <button
+          onClick={() => setMobileOpen(false)}
+          className="lg:hidden rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.06] hover:text-white cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
 
-        <nav className="flex-1 space-y-1.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.to;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={cn(
-                  "flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors",
-                  active
-                    ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
-                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
-                )}
-              >
-                <Icon className="h-4 w-4" />
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
+      <nav className="flex-1 space-y-1">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = pathname === item.to;
+          return (
+            <Link
+              key={item.to}
+              to={item.to}
+              onClick={() => setMobileOpen(false)}
+              className={cn(
+                "flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-all duration-150",
+                active
+                  ? "bg-sky-500/12 text-sky-300 font-semibold"
+                  : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
+              )}
+            >
+              <Icon className={cn("h-4 w-4", active ? "text-sky-400" : "text-zinc-500")} />
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
 
-        <div className="border-t border-zinc-800 pt-4 space-y-2">
-          <Link
-            to="/settings"
-            className="flex items-center gap-2 rounded-xl bg-red-500/10 border border-red-500/20 px-3.5 py-2 text-xs font-medium text-red-400 hover:bg-red-500/20 transition-colors"
-          >
-            <ShieldAlert className="h-4 w-4" />
-            کنترل اضطراری شبکه
-          </Link>
-          <button
-            onClick={logout}
-            className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 transition-colors cursor-pointer"
-          >
-            <LogOut className="h-4 w-4" />
-            خروج از حساب
-          </button>
-        </div>
+      <div className="border-t border-white/[0.06] pt-4 space-y-1.5">
+        <Link
+          to="/settings"
+          onClick={() => setMobileOpen(false)}
+          className="flex items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-medium text-red-400/90 hover:bg-red-500/10 hover:text-red-300 transition-colors"
+        >
+          <ShieldAlert className="h-4 w-4" />
+          خاموشی اضطراری
+        </Link>
+        <button
+          onClick={logout}
+          className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100 transition-colors cursor-pointer"
+        >
+          <LogOut className="h-4 w-4" />
+          خروج از حساب
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex min-h-screen text-zinc-100">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex sticky top-0 h-screen w-60 shrink-0 flex-col border-l border-white/[0.06] bg-zinc-950/80 p-4 backdrop-blur-xl">
+        {sidebarContent}
       </aside>
 
-      <main className="flex-1 overflow-x-hidden p-6 lg:p-8">
-        <div className="mx-auto max-w-7xl">
-          <Outlet />
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden bg-black/70 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileOpen(false);
+          }}
+        >
+          <aside className="flex h-full w-64 flex-col border-l border-white/10 bg-[#0d0d10] p-4 shadow-2xl">
+            {sidebarContent}
+          </aside>
         </div>
-      </main>
+      )}
+
+      <div className="flex flex-1 flex-col min-w-0">
+        {/* Mobile Topbar */}
+        <header className="flex lg:hidden items-center justify-between border-b border-white/[0.06] bg-zinc-950/80 px-4 py-3 backdrop-blur-xl sticky top-0 z-40">
+          <div className="flex items-center gap-2.5">
+            <AtlasLogo size={30} />
+            <span className="font-bold text-sm">Atlas</span>
+          </div>
+          <button
+            onClick={() => setMobileOpen(true)}
+            className="rounded-lg p-2 text-zinc-300 hover:bg-white/[0.06] cursor-pointer"
+            aria-label="منو"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        </header>
+
+        <main className="flex-1 overflow-x-hidden p-5 sm:p-6 lg:p-8">
+          <div className="mx-auto max-w-6xl animate-fade-in">
+            <Outlet />
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

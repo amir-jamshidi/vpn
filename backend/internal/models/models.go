@@ -81,6 +81,7 @@ type Node struct {
 	RAMPercent        float64         `json:"ram_percent"`
 	DiskPercent       float64         `json:"disk_percent"`
 	ActiveConnections int             `json:"active_connections"`
+	TotalTrafficBytes int64           `json:"total_traffic_bytes"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
 }
@@ -96,11 +97,13 @@ type NodeRoute struct {
 	ForeignRegion     string    `json:"foreign_region,omitempty"`
 	ForeignStatus     string    `json:"foreign_status,omitempty"`
 	ListenPort        int       `json:"listen_port"`
-	TrafficMultiplier float64   `json:"traffic_multiplier"`
-	IsActive          bool      `json:"is_active"`
-	Priority          int       `json:"priority"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	TrafficMultiplier float64    `json:"traffic_multiplier"`
+	IsActive          bool       `json:"is_active"`
+	Priority          int        `json:"priority"`
+	LastLatencyMs     int        `json:"last_latency_ms"`
+	LastCheckedAt     *time.Time `json:"last_checked_at"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 func (n *Node) ParseRealityConfig() RealityConfig {
@@ -138,6 +141,9 @@ type Subscription struct {
 	TrafficMultiplier float64    `json:"traffic_multiplier"`
 	ExpiresAt         *time.Time `json:"expires_at"`
 	MaxConnections    int        `json:"max_connections"`
+	LastOnlineAt      *time.Time `json:"last_online_at"`
+	OnlineIPCount     int        `json:"online_ip_count"`
+	IranDirect        bool       `json:"iran_direct"`
 	Note              string     `json:"note"`
 	SubURL            string     `json:"sub_url,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
@@ -185,11 +191,15 @@ type DashboardStats struct {
 	TotalNodes           int          `json:"total_nodes"`
 	OnlineNodes          int          `json:"online_nodes"`
 	KilledNodes          int          `json:"killed_nodes"`
-	TotalRawTrafficBytes int64        `json:"total_raw_traffic_bytes"`
-	TotalBilledBytes     int64        `json:"total_billed_bytes"`
-	GlobalKillSwitch     bool         `json:"global_kill_switch"`
-	GlobalMultiplier     float64      `json:"global_multiplier"`
-	RecentAlerts         []AlertEvent `json:"recent_alerts"`
+	TotalRawTrafficBytes     int64        `json:"total_raw_traffic_bytes"`
+	TotalBilledBytes         int64        `json:"total_billed_bytes"`
+	IranTotalTrafficBytes    int64        `json:"iran_total_traffic_bytes"`
+	ForeignTotalTrafficBytes int64        `json:"foreign_total_traffic_bytes"`
+	GlobalKillSwitch         bool         `json:"global_kill_switch"`
+	TimeFrozen               bool         `json:"time_frozen"`
+	TimeFrozenAt             *time.Time   `json:"time_frozen_at"`
+	GlobalMultiplier         float64      `json:"global_multiplier"`
+	RecentAlerts             []AlertEvent `json:"recent_alerts"`
 }
 
 type PublicSubInfo struct {

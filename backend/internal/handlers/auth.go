@@ -1,13 +1,71 @@
 package handlers
 
 import (
+	"net"
 	"net/http"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/atlasvpn/backend/internal/auth"
 	"github.com/atlasvpn/backend/internal/models"
 )
 
+var (
+	loginMu       sync.Mutex
+	loginAttempts = map[string][]time.Time{}
+)
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if ip := strings.TrimSpace(strings.Split(xff, ",")[0]); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func isLoginRateLimited(ip string) bool {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	cutoff := time.Now().Add(-1 * time.Minute)
+	recent := loginAttempts[ip][:0]
+	for _, ts := range loginAttempts[ip] {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	if len(recent) == 0 {
+		delete(loginAttempts, ip)
+		return false
+	}
+	loginAttempts[ip] = recent
+	return len(recent) >= 5
+}
+
+func recordFailedLogin(ip string) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	loginAttempts[ip] = append(loginAttempts[ip], time.Now())
+}
+
+func clearFailedLogin(ip string) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	delete(loginAttempts, ip)
+}
+
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if isLoginRateLimited(ip) {
+		writeError(w, http.StatusTooManyRequests, "تعداد تلاش‌های ناموفق زیاد است؛ لطفاً ۱ دقیقه صبر کنید")
+		return
+	}
+
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -25,9 +83,11 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		&admin.ID, &admin.Username, &admin.PasswordHash, &admin.Role, &admin.IsActive, &admin.LastLoginAt, &admin.CreatedAt,
 	)
 	if err != nil || !admin.IsActive || !auth.CheckPassword(admin.PasswordHash, req.Password) {
+		recordFailedLogin(ip)
 		writeError(w, http.StatusUnauthorized, "نام کاربری یا رمز عبور اشتباه است")
 		return
 	}
+	clearFailedLogin(ip)
 
 	token, err := h.Auth.GenerateToken(admin.ID, admin.Username, admin.Role)
 	if err != nil {

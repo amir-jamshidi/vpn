@@ -276,19 +276,19 @@ func (m *Manager) RemoveUser(ctx context.Context, email string) error {
 	return lastErr
 }
 
-// PullStats queries and resets per-user uplink/downlink counters via xray api statsquery.
-func (m *Manager) PullStats(ctx context.Context) ([]UserTraffic, error) {
+// PullStats queries and resets per-user uplink/downlink counters AND total node inbound traffic via xray api statsquery.
+func (m *Manager) PullStats(ctx context.Context) ([]UserTraffic, int64, error) {
 	m.mu.Lock()
 	running := m.running
 	m.mu.Unlock()
 	if !running {
-		return []UserTraffic{}, nil
+		return []UserTraffic{}, 0, nil
 	}
 
 	cmd := exec.CommandContext(ctx, m.xrayBin, "api", "statsquery", "--server="+m.apiAddr, "-pattern", "user>>>", "-reset")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("xray statsquery: %s (%w)", string(out), err)
+		return nil, 0, fmt.Errorf("xray statsquery: %s (%w)", string(out), err)
 	}
 
 	var parsed struct {
@@ -298,7 +298,7 @@ func (m *Manager) PullStats(ctx context.Context) ([]UserTraffic, error) {
 		} `json:"stat"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
-		return []UserTraffic{}, nil
+		return []UserTraffic{}, 0, nil
 	}
 
 	byEmail := map[string]*UserTraffic{}
@@ -328,7 +328,168 @@ func (m *Manager) PullStats(ctx context.Context) ([]UserTraffic, error) {
 			res = append(res, *v)
 		}
 	}
-	return res, nil
+
+	// Also pull total inbound traffic across this node (excluding internal "api" inbound) for immutable server accounting
+	var nodeTotal int64
+	inCmd := exec.CommandContext(ctx, m.xrayBin, "api", "statsquery", "--server="+m.apiAddr, "-pattern", "inbound>>>", "-reset")
+	if inOut, inErr := inCmd.CombinedOutput(); inErr == nil {
+		var inParsed struct {
+			Stat []struct {
+				Name  string `json:"name"`
+				Value int64  `json:"value"`
+			} `json:"stat"`
+		}
+		if json.Unmarshal(inOut, &inParsed) == nil {
+			for _, st := range inParsed.Stat {
+				parts := strings.Split(st.Name, ">>>")
+				if len(parts) == 4 && parts[0] == "inbound" && parts[1] != "api" && parts[2] == "traffic" {
+					nodeTotal += st.Value
+				}
+			}
+		}
+	}
+
+	return res, nodeTotal, nil
+}
+
+// PullOnlineIPs queries Xray's in-memory statsonlineiplist (-all) and returns email -> { ip -> lastAccessUnix }.
+func (m *Manager) PullOnlineIPs(ctx context.Context) (map[string]map[string]int64, error) {
+	m.mu.Lock()
+	running := m.running
+	m.mu.Unlock()
+	if !running {
+		return map[string]map[string]int64{}, nil
+	}
+
+	cmd := exec.CommandContext(ctx, m.xrayBin, "api", "statsonlineiplist", "--server="+m.apiAddr, "-all")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// If no users are online yet, Xray may exit non-zero or return empty
+		return map[string]map[string]int64{}, nil
+	}
+
+	result := map[string]map[string]int64{}
+
+	// Support both {"users": [{"email": "...", "ips": {"1.2.3.4": 123}}]} and map[email]{ips} formats
+	var generic any
+	if err := json.Unmarshal(out, &generic); err != nil {
+		return result, nil
+	}
+
+	nowUnix := time.Now().Unix()
+	const activeWindowSec = 120 // Only count IPs seen in the last 2 minutes
+
+	parseIPMap := func(raw any) map[string]int64 {
+		ips := map[string]int64{}
+		switch v := raw.(type) {
+		case map[string]any:
+			for ip, ts := range v {
+				if f, ok := ts.(float64); ok {
+					tsInt := int64(f)
+					if nowUnix-tsInt <= activeWindowSec {
+						ips[ip] = tsInt
+					}
+				} else {
+					ips[ip] = nowUnix
+				}
+			}
+		case []any:
+			for _, item := range v {
+				switch elem := item.(type) {
+				case string:
+					ips[elem] = nowUnix
+				case map[string]any:
+					if ipStr, ok := elem["ip"].(string); ok && ipStr != "" {
+						var tsInt int64 = nowUnix
+						if ts, ok := elem["lastSeen"].(float64); ok {
+							tsInt = int64(ts)
+						} else if ts, ok := elem["last_seen"].(float64); ok {
+							tsInt = int64(ts)
+						}
+						if nowUnix-tsInt <= activeWindowSec {
+							ips[ipStr] = tsInt
+						}
+					}
+				}
+			}
+		}
+		return ips
+	}
+
+	switch root := generic.(type) {
+	case map[string]any:
+		if usersRaw, ok := root["users"].([]any); ok {
+			for _, u := range usersRaw {
+				um, ok := u.(map[string]any)
+				if !ok {
+					continue
+				}
+				email, _ := um["email"].(string)
+				if email == "" {
+					email, _ = um["name"].(string)
+				}
+				if email == "" {
+					continue
+				}
+				ips := parseIPMap(um["ips"])
+				if len(ips) == 0 {
+					ips = parseIPMap(um["ip_list"])
+				}
+				if len(ips) > 0 {
+					result[email] = ips
+				}
+			}
+		} else {
+			for k, v := range root {
+				if vm, ok := v.(map[string]any); ok {
+					if ipsRaw, has := vm["ips"]; has {
+						ips := parseIPMap(ipsRaw)
+						if len(ips) > 0 {
+							result[k] = ips
+						}
+					} else {
+						ips := parseIPMap(vm)
+						if len(ips) > 0 {
+							result[k] = ips
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return result, nil
+}
+
+// SetBlockedSourceIPs surgically blocks only the excess device IPs inside Xray RoutingService
+// without disconnecting legitimate devices of the same subscription.
+func (m *Manager) SetBlockedSourceIPs(ctx context.Context, ips []string) error {
+	m.mu.Lock()
+	running := m.running
+	m.mu.Unlock()
+	if !running {
+		return nil
+	}
+
+	if len(ips) == 0 {
+		cmd := exec.CommandContext(ctx, m.xrayBin, "api", "rmrules", "--server="+m.apiAddr, "excessDeviceBlock")
+		_, _ = cmd.CombinedOutput()
+		return nil
+	}
+
+	args := []string{
+		"api", "sib",
+		"--server=" + m.apiAddr,
+		"-outbound=blocked",
+		"-ruletag=excessDeviceBlock",
+		"-reset",
+	}
+	args = append(args, ips...)
+	cmd := exec.CommandContext(ctx, m.xrayBin, args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("xray api sib: %s (%w)", string(out), err)
+	}
+	return nil
 }
 
 // ProbeUpstream checks TCP connectivity and latency from this node to an upstream foreign exit.

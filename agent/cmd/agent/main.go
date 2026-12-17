@@ -127,12 +127,60 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /v1/xray/stats/pull", authWrap(func(w http.ResponseWriter, r *http.Request) {
-		users, err := mgr.PullStats(r.Context())
+		users, nodeTotal, err := mgr.PullStats(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"users": users})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"users":            users,
+			"node_total_bytes": nodeTotal,
+		})
+	}))
+
+	mux.HandleFunc("GET /v1/xray/online", authWrap(func(w http.ResponseWriter, r *http.Request) {
+		online, err := mgr.PullOnlineIPs(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"users": online})
+	}))
+
+	mux.HandleFunc("POST /v1/xray/block-ips", authWrap(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IPs []string `json:"ips"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := mgr.SetBlockedSourceIPs(r.Context(), req.IPs); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"blocked_count": len(req.IPs)})
+	}))
+
+	mux.HandleFunc("POST /v1/probe", authWrap(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Targets []string `json:"targets"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		type probeRes struct {
+			OK        bool   `json:"ok"`
+			LatencyMs int    `json:"latency_ms"`
+			Error     string `json:"error,omitempty"`
+		}
+		results := make(map[string]probeRes, len(req.Targets))
+		for _, target := range req.Targets {
+			ok, lat, errStr := xray.ProbeUpstream(target)
+			results[target] = probeRes{OK: ok, LatencyMs: lat, Error: errStr}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"results": results})
 	}))
 
 	mux.HandleFunc("POST /v1/xray/kill-switch", authWrap(func(w http.ResponseWriter, r *http.Request) {

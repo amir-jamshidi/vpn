@@ -219,6 +219,9 @@ func (h *Handler) TriggerNodeHealthCheck(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	checkErr := h.VPN.CheckNodeHealth(r.Context(), node)
+	if node.Role == "iran_edge" && checkErr == nil {
+		h.VPN.ProbeIranRoutes(r.Context(), node)
+	}
 	updated, _ := h.VPN.GetNodeByID(r.Context(), id)
 	resp := map[string]any{"node": updated}
 	if checkErr != nil {

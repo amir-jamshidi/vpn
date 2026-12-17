@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -188,7 +189,9 @@ func (h *Handler) ListSubscriptions(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.DB.Pool.Query(r.Context(), `
 		SELECT s.id, s.user_id, u.display_name, s.plan_id, s.name, s.sub_token, s.xray_uuid,
 		       s.status, s.data_limit_bytes, s.raw_used_bytes, s.billed_used_bytes,
-		       s.traffic_multiplier, s.expires_at, s.max_connections, s.note, s.created_at, s.updated_at
+		       s.traffic_multiplier, s.expires_at, s.max_connections,
+		       s.last_online_at, s.online_ip_count, s.iran_direct,
+		       s.note, s.created_at, s.updated_at
 		FROM subscriptions s
 		JOIN users u ON s.user_id = u.id
 		ORDER BY s.created_at DESC
@@ -205,7 +208,9 @@ func (h *Handler) ListSubscriptions(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(
 			&s.ID, &s.UserID, &s.UserDisplayName, &s.PlanID, &s.Name, &s.SubToken, &s.XrayUUID,
 			&s.Status, &s.DataLimitBytes, &s.RawUsedBytes, &s.BilledUsedBytes,
-			&s.TrafficMultiplier, &s.ExpiresAt, &s.MaxConnections, &s.Note, &s.CreatedAt, &s.UpdatedAt,
+			&s.TrafficMultiplier, &s.ExpiresAt, &s.MaxConnections,
+			&s.LastOnlineAt, &s.OnlineIPCount, &s.IranDirect,
+			&s.Note, &s.CreatedAt, &s.UpdatedAt,
 		); err == nil {
 			s.SubURL = fmt.Sprintf("%s/sub/%s", baseURL, s.SubToken)
 			subs = append(subs, s)
@@ -317,6 +322,7 @@ func (h *Handler) UpdateSubscription(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt         *time.Time `json:"expires_at"`
 		Status            string     `json:"status"`
 		MaxConnections    *int       `json:"max_connections"`
+		IranDirect        *bool      `json:"iran_direct"`
 		Note              *string    `json:"note"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -328,12 +334,12 @@ func (h *Handler) UpdateSubscription(w http.ResponseWriter, r *http.Request) {
 	err = h.DB.Pool.QueryRow(r.Context(), `
 		SELECT id, user_id, plan_id, name, sub_token, xray_uuid, status,
 		       data_limit_bytes, raw_used_bytes, billed_used_bytes, traffic_multiplier,
-		       expires_at, max_connections, note, created_at, updated_at
+		       expires_at, max_connections, iran_direct, note, created_at, updated_at
 		FROM subscriptions WHERE id = $1
 	`, id).Scan(
 		&sub.ID, &sub.UserID, &sub.PlanID, &sub.Name, &sub.SubToken, &sub.XrayUUID, &sub.Status,
 		&sub.DataLimitBytes, &sub.RawUsedBytes, &sub.BilledUsedBytes, &sub.TrafficMultiplier,
-		&sub.ExpiresAt, &sub.MaxConnections, &sub.Note, &sub.CreatedAt, &sub.UpdatedAt,
+		&sub.ExpiresAt, &sub.MaxConnections, &sub.IranDirect, &sub.Note, &sub.CreatedAt, &sub.UpdatedAt,
 	)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "subscription not found")
@@ -341,6 +347,7 @@ func (h *Handler) UpdateSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prevStatus := sub.Status
+	prevIranDirect := sub.IranDirect
 	if req.Name != "" {
 		sub.Name = req.Name
 	}
@@ -359,6 +366,9 @@ func (h *Handler) UpdateSubscription(w http.ResponseWriter, r *http.Request) {
 	if req.MaxConnections != nil && *req.MaxConnections > 0 {
 		sub.MaxConnections = *req.MaxConnections
 	}
+	if req.IranDirect != nil {
+		sub.IranDirect = *req.IranDirect
+	}
 	if req.Note != nil {
 		sub.Note = *req.Note
 	}
@@ -366,15 +376,17 @@ func (h *Handler) UpdateSubscription(w http.ResponseWriter, r *http.Request) {
 	_, err = h.DB.Pool.Exec(r.Context(), `
 		UPDATE subscriptions
 		SET name=$1, data_limit_bytes=$2, traffic_multiplier=$3, expires_at=$4,
-		    status=$5, max_connections=$6, note=$7, updated_at=NOW()
-		WHERE id=$8
-	`, sub.Name, sub.DataLimitBytes, sub.TrafficMultiplier, sub.ExpiresAt, sub.Status, sub.MaxConnections, sub.Note, id)
+		    status=$5, max_connections=$6, iran_direct=$7, note=$8, updated_at=NOW()
+		WHERE id=$9
+	`, sub.Name, sub.DataLimitBytes, sub.TrafficMultiplier, sub.ExpiresAt, sub.Status, sub.MaxConnections, sub.IranDirect, sub.Note, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	if prevStatus != sub.Status {
+	if prevIranDirect != sub.IranDirect {
+		go h.VPN.SyncAllIranEdgeNodes(context.Background())
+	} else if prevStatus != sub.Status {
 		if sub.Status == "active" {
 			go h.VPN.BroadcastAddUser(context.Background(), &sub)
 		} else {
@@ -481,6 +493,140 @@ func (h *Handler) ExtendSubscription(w http.ResponseWriter, r *http.Request) {
 		go h.VPN.BroadcastAddUser(context.Background(), &sub)
 	}
 	writeJSON(w, http.StatusOK, sub)
+}
+
+// BulkExtendSubscriptions adds days and/or GB to all active, non-expired subscriptions in a single atomic query.
+func (h *Handler) BulkExtendSubscriptions(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AddDays int     `json:"add_days"`
+		AddGB   float64 `json:"add_gb"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.AddDays <= 0 && req.AddGB <= 0 {
+		writeError(w, http.StatusBadRequest, "مقدار روز یا حجم باید بزرگ‌تر از صفر باشد")
+		return
+	}
+
+	var affected int64
+	if req.AddDays > 0 {
+		tag, err := h.DB.Pool.Exec(r.Context(), `
+			UPDATE subscriptions
+			SET expires_at = expires_at + ($1 || ' days')::interval,
+			    updated_at = NOW()
+			WHERE status = 'active'
+			  AND expires_at IS NOT NULL
+			  AND expires_at > NOW()
+		`, req.AddDays)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		affected = tag.RowsAffected()
+	}
+
+	if req.AddGB > 0 {
+		addBytes := int64(req.AddGB * 1024 * 1024 * 1024)
+		tag, err := h.DB.Pool.Exec(r.Context(), `
+			UPDATE subscriptions
+			SET data_limit_bytes = data_limit_bytes + $1,
+			    updated_at = NOW()
+			WHERE status = 'active'
+			  AND data_limit_bytes > 0
+			  AND (expires_at IS NULL OR expires_at > NOW())
+		`, addBytes)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if tag.RowsAffected() > affected {
+			affected = tag.RowsAffected()
+		}
+	}
+
+	h.VPN.CreateAlert(r.Context(), "info", "bulk_extend", nil,
+		fmt.Sprintf("افزودن همگانی انجام شد (+%d روز، +%.1f GB برای %d اشتراک فعال)", req.AddDays, req.AddGB, affected))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"affected": affected,
+	})
+}
+
+// SetTimeFreeze pauses or resumes subscription expiration globally without losing a single second.
+func (h *Handler) SetTimeFreeze(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Freeze bool `json:"freeze"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	currentlyFrozen, frozenAt := h.VPN.GetTimeFreezeState(r.Context())
+
+	if req.Freeze {
+		if currentlyFrozen {
+			writeJSON(w, http.StatusOK, map[string]any{"frozen": true, "frozen_at": frozenAt})
+			return
+		}
+		now := time.Now().UTC()
+		val, _ := json.Marshal(map[string]any{"frozen": true, "frozen_at": now})
+		_, err := h.DB.Pool.Exec(r.Context(), `
+			INSERT INTO system_settings (key, value, updated_at)
+			VALUES ('time_freeze', $1, NOW())
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+		`, val)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		h.VPN.CreateAlert(r.Context(), "warning", "time_freeze_on", nil, "توقف همگانی زمان اشتراک‌ها فعال شد")
+		writeJSON(w, http.StatusOK, map[string]any{"frozen": true, "frozen_at": now})
+		return
+	}
+
+	// Unfreeze: shift all active timed subscriptions forward by exact elapsed pause duration
+	var shiftedSec int64
+	var affected int64
+	if currentlyFrozen && frozenAt != nil {
+		shiftedSec = int64(time.Since(*frozenAt).Seconds())
+		if shiftedSec > 0 {
+			tag, err := h.DB.Pool.Exec(r.Context(), `
+				UPDATE subscriptions
+				SET expires_at = expires_at + ($1 * INTERVAL '1 second'),
+				    updated_at = NOW()
+				WHERE status = 'active'
+				  AND expires_at IS NOT NULL
+			`, shiftedSec)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			affected = tag.RowsAffected()
+		}
+	}
+
+	val, _ := json.Marshal(map[string]any{"frozen": false, "frozen_at": nil})
+	_, err := h.DB.Pool.Exec(r.Context(), `
+		INSERT INTO system_settings (key, value, updated_at)
+		VALUES ('time_freeze', $1, NOW())
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+	`, val)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	h.VPN.CreateAlert(r.Context(), "info", "time_freeze_off", nil,
+		fmt.Sprintf("زمان اشتراک‌ها از حالت توقف خارج شد (%d دقیقه به %d اشتراک اضافه شد)", shiftedSec/60, affected))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"frozen":          false,
+		"shifted_seconds": shiftedSec,
+		"affected":        affected,
+	})
 }
 
 func (h *Handler) RevokeSubscriptionToken(w http.ResponseWriter, r *http.Request) {

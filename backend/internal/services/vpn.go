@@ -28,6 +28,35 @@ func NewVPNService(db *database.DB, agent *agentclient.Client, cfg *config.Confi
 	return &VPNService{DB: db, Agent: agent, Cfg: cfg}
 }
 
+func (s *VPNService) GetTimeFreezeState(ctx context.Context) (bool, *time.Time) {
+	var raw []byte
+	if err := s.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'time_freeze'`).Scan(&raw); err != nil {
+		return false, nil
+	}
+	var v struct {
+		Frozen   bool       `json:"frozen"`
+		FrozenAt *time.Time `json:"frozen_at"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return false, nil
+	}
+	return v.Frozen, v.FrozenAt
+}
+
+func (s *VPNService) IsAutoFailoverEnabled(ctx context.Context) bool {
+	var raw []byte
+	if err := s.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'auto_failover'`).Scan(&raw); err != nil {
+		return true
+	}
+	var v struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return true
+	}
+	return v.Enabled
+}
+
 func (s *VPNService) GetGlobalMultiplier(ctx context.Context) float64 {
 	var raw []byte
 	err := s.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'global_traffic_multiplier'`).Scan(&raw)
@@ -74,7 +103,7 @@ func (s *VPNService) ListActiveSubscriptions(ctx context.Context) ([]models.Subs
 	rows, err := s.DB.Pool.Query(ctx, `
 		SELECT id, user_id, plan_id, name, sub_token, xray_uuid, status,
 		       data_limit_bytes, raw_used_bytes, billed_used_bytes, traffic_multiplier,
-		       expires_at, max_connections, note, created_at, updated_at
+		       expires_at, max_connections, iran_direct, note, created_at, updated_at
 		FROM subscriptions
 		WHERE status = 'active'
 		  AND (expires_at IS NULL OR expires_at > NOW())
@@ -91,7 +120,7 @@ func (s *VPNService) ListActiveSubscriptions(ctx context.Context) ([]models.Subs
 		if err := rows.Scan(
 			&sub.ID, &sub.UserID, &sub.PlanID, &sub.Name, &sub.SubToken, &sub.XrayUUID,
 			&sub.Status, &sub.DataLimitBytes, &sub.RawUsedBytes, &sub.BilledUsedBytes,
-			&sub.TrafficMultiplier, &sub.ExpiresAt, &sub.MaxConnections, &sub.Note,
+			&sub.TrafficMultiplier, &sub.ExpiresAt, &sub.MaxConnections, &sub.IranDirect, &sub.Note,
 			&sub.CreatedAt, &sub.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -107,13 +136,13 @@ func (s *VPNService) GetNodeByID(ctx context.Context, id uuid.UUID) (*models.Nod
 		SELECT id, name, role, region, public_ip, domain, agent_port, agent_token,
 		       xray_port, protocol, protocol_config, traffic_multiplier, upstream_node_id,
 		       is_active, is_killed, status, last_seen_at, last_latency_ms,
-		       cpu_percent, ram_percent, disk_percent, active_connections, created_at, updated_at
+		       cpu_percent, ram_percent, disk_percent, active_connections, total_traffic_bytes, created_at, updated_at
 		FROM nodes WHERE id = $1
 	`, id).Scan(
 		&n.ID, &n.Name, &n.Role, &n.Region, &n.PublicIP, &n.Domain, &n.AgentPort, &n.AgentToken,
 		&n.XrayPort, &n.Protocol, &n.ProtocolConfig, &n.TrafficMultiplier, &n.UpstreamNodeID,
 		&n.IsActive, &n.IsKilled, &n.Status, &n.LastSeenAt, &n.LastLatencyMs,
-		&n.CPUPercent, &n.RAMPercent, &n.DiskPercent, &n.ActiveConnections, &n.CreatedAt, &n.UpdatedAt,
+		&n.CPUPercent, &n.RAMPercent, &n.DiskPercent, &n.ActiveConnections, &n.TotalTrafficBytes, &n.CreatedAt, &n.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -126,7 +155,7 @@ func (s *VPNService) ListNodes(ctx context.Context, activeOnly bool) ([]models.N
 		SELECT n.id, n.name, n.role, n.region, n.public_ip, n.domain, n.agent_port, n.agent_token,
 		       n.xray_port, n.protocol, n.protocol_config, n.traffic_multiplier, n.upstream_node_id,
 		       COALESCE(u.name, ''), n.is_active, n.is_killed, n.status, n.last_seen_at, n.last_latency_ms,
-		       n.cpu_percent, n.ram_percent, n.disk_percent, n.active_connections, n.created_at, n.updated_at
+		       n.cpu_percent, n.ram_percent, n.disk_percent, n.active_connections, n.total_traffic_bytes, n.created_at, n.updated_at
 		FROM nodes n
 		LEFT JOIN nodes u ON n.upstream_node_id = u.id
 	`
@@ -148,7 +177,7 @@ func (s *VPNService) ListNodes(ctx context.Context, activeOnly bool) ([]models.N
 			&n.ID, &n.Name, &n.Role, &n.Region, &n.PublicIP, &n.Domain, &n.AgentPort, &n.AgentToken,
 			&n.XrayPort, &n.Protocol, &n.ProtocolConfig, &n.TrafficMultiplier, &n.UpstreamNodeID,
 			&n.UpstreamNodeName, &n.IsActive, &n.IsKilled, &n.Status, &n.LastSeenAt, &n.LastLatencyMs,
-			&n.CPUPercent, &n.RAMPercent, &n.DiskPercent, &n.ActiveConnections, &n.CreatedAt, &n.UpdatedAt,
+			&n.CPUPercent, &n.RAMPercent, &n.DiskPercent, &n.ActiveConnections, &n.TotalTrafficBytes, &n.CreatedAt, &n.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -162,6 +191,7 @@ func (s *VPNService) ListRoutes(ctx context.Context, activeOnly bool) ([]models.
 		SELECT r.id, r.name, r.iran_node_id, ir.name, ir.public_ip,
 		       r.foreign_node_id, fg.name, fg.region, fg.status,
 		       r.listen_port, r.traffic_multiplier, r.is_active, r.priority,
+		       r.last_latency_ms, r.last_checked_at,
 		       r.created_at, r.updated_at
 		FROM node_routes r
 		JOIN nodes ir ON r.iran_node_id = ir.id
@@ -185,6 +215,7 @@ func (s *VPNService) ListRoutes(ctx context.Context, activeOnly bool) ([]models.
 			&rt.ID, &rt.Name, &rt.IranNodeID, &rt.IranNodeName, &rt.IranPublicIP,
 			&rt.ForeignNodeID, &rt.ForeignNodeName, &rt.ForeignRegion, &rt.ForeignStatus,
 			&rt.ListenPort, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
+			&rt.LastLatencyMs, &rt.LastCheckedAt,
 			&rt.CreatedAt, &rt.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -200,6 +231,7 @@ func (s *VPNService) GetRouteByID(ctx context.Context, id uuid.UUID) (*models.No
 		SELECT r.id, r.name, r.iran_node_id, ir.name, ir.public_ip,
 		       r.foreign_node_id, fg.name, fg.region, fg.status,
 		       r.listen_port, r.traffic_multiplier, r.is_active, r.priority,
+		       r.last_latency_ms, r.last_checked_at,
 		       r.created_at, r.updated_at
 		FROM node_routes r
 		JOIN nodes ir ON r.iran_node_id = ir.id
@@ -209,12 +241,65 @@ func (s *VPNService) GetRouteByID(ctx context.Context, id uuid.UUID) (*models.No
 		&rt.ID, &rt.Name, &rt.IranNodeID, &rt.IranNodeName, &rt.IranPublicIP,
 		&rt.ForeignNodeID, &rt.ForeignNodeName, &rt.ForeignRegion, &rt.ForeignStatus,
 		&rt.ListenPort, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
+		&rt.LastLatencyMs, &rt.LastCheckedAt,
 		&rt.CreatedAt, &rt.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	return &rt, nil
+}
+
+// ProbeIranRoutes measures real TCP latency from an Iran Edge node to each of its active Foreign Exit targets.
+func (s *VPNService) ProbeIranRoutes(ctx context.Context, iranNode *models.Node) {
+	if iranNode.Role != "iran_edge" || iranNode.IsKilled || iranNode.Status == "offline" {
+		return
+	}
+	routes, err := s.ListRoutes(ctx, true)
+	if err != nil {
+		return
+	}
+	type routeTarget struct {
+		routeID uuid.UUID
+		addr    string
+	}
+	var list []routeTarget
+	seen := map[string]bool{}
+	var targets []string
+	for _, rt := range routes {
+		if rt.IranNodeID != iranNode.ID {
+			continue
+		}
+		fg, err := s.GetNodeByID(ctx, rt.ForeignNodeID)
+		if err != nil {
+			continue
+		}
+		addr := fmt.Sprintf("%s:%d", fg.PublicIP, xray.BackbonePort)
+		list = append(list, routeTarget{routeID: rt.ID, addr: addr})
+		if !seen[addr] {
+			seen[addr] = true
+			targets = append(targets, addr)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	res, err := s.Agent.ProbeTargets(ctx, iranNode, targets)
+	if err != nil {
+		return
+	}
+	for _, item := range list {
+		if pr, ok := res.Results[item.addr]; ok {
+			lat := pr.LatencyMs
+			if !pr.OK {
+				lat = 0
+			}
+			_, _ = s.DB.Pool.Exec(ctx, `
+				UPDATE node_routes SET last_latency_ms = $1, last_checked_at = NOW() WHERE id = $2
+			`, lat, item.routeID)
+		}
+	}
 }
 
 // SyncNodeConfig builds and pushes the complete Xray config to a single node.
@@ -271,6 +356,24 @@ func (s *VPNService) SyncNodeConfig(ctx context.Context, nodeID uuid.UUID) error
 	}
 
 	return s.Agent.ApplyConfig(ctx, node, cfgBytes)
+}
+
+// SyncAllIranEdgeNodes pushes updated routing config to all active, non-killed Iran Edge nodes.
+func (s *VPNService) SyncAllIranEdgeNodes(ctx context.Context) {
+	nodes, err := s.ListNodes(ctx, true)
+	if err != nil {
+		slog.Error("SyncAllIranEdgeNodes list failed", "error", err)
+		return
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Role != "iran_edge" || n.IsKilled || n.Status == "offline" {
+			continue
+		}
+		if err := s.SyncNodeConfig(ctx, n.ID); err != nil {
+			slog.Warn("SyncAllIranEdgeNodes failed for node", "node", n.Name, "error", err)
+		}
+	}
 }
 
 // BroadcastAddUser adds a subscription live across all active, non-killed nodes.
@@ -501,6 +604,7 @@ func (s *VPNService) BuildPublicSubInfo(ctx context.Context, sub *models.Subscri
 	var uris []string
 	if sub.Status == "active" {
 		activeRoutes, _ := s.ListRoutes(ctx, true)
+		autoFailover := s.IsAutoFailoverEnabled(ctx)
 		routesByIran := map[uuid.UUID][]models.NodeRoute{}
 		for _, rt := range activeRoutes {
 			routesByIran[rt.IranNodeID] = append(routesByIran[rt.IranNodeID], rt)
@@ -509,8 +613,20 @@ func (s *VPNService) BuildPublicSubInfo(ctx context.Context, sub *models.Subscri
 		for i := range targetNodes {
 			n := &targetNodes[i]
 			if n.Role == "iran_edge" && len(routesByIran[n.ID]) > 0 {
-				for j := range routesByIran[n.ID] {
-					rt := &routesByIran[n.ID][j]
+				candidates := routesByIran[n.ID]
+				if autoFailover {
+					var healthy []models.NodeRoute
+					for _, rt := range candidates {
+						if rt.ForeignStatus != "offline" && rt.ForeignStatus != "killed" {
+							healthy = append(healthy, rt)
+						}
+					}
+					if len(healthy) > 0 {
+						candidates = healthy
+					}
+				}
+				for j := range candidates {
+					rt := &candidates[j]
 					uri := xray.BuildVlessRealityURIWithPortAndRemark(n, sub, rt.ListenPort, rt.Name)
 					configs = append(configs, models.ConfigLink{
 						NodeName: rt.Name,
@@ -548,6 +664,12 @@ func (s *VPNService) BuildPublicSubInfo(ctx context.Context, sub *models.Subscri
 	rawEncoded := base64.StdEncoding.EncodeToString([]byte(strings.Join(uris, "\n")))
 	v2rayTunLink := "v2raytun://import/" + url.QueryEscape(subURL)
 
+	effectiveExpires := sub.ExpiresAt
+	if frozen, frozenAt := s.GetTimeFreezeState(ctx); frozen && frozenAt != nil && sub.ExpiresAt != nil && sub.Status == "active" {
+		shifted := sub.ExpiresAt.Add(time.Since(*frozenAt))
+		effectiveExpires = &shifted
+	}
+
 	return &models.PublicSubInfo{
 		BrandName:       brandName,
 		Name:            sub.Name,
@@ -555,7 +677,7 @@ func (s *VPNService) BuildPublicSubInfo(ctx context.Context, sub *models.Subscri
 		DataLimitBytes:  sub.DataLimitBytes,
 		BilledUsedBytes: sub.BilledUsedBytes,
 		RemainingBytes:  remaining,
-		ExpiresAt:       sub.ExpiresAt,
+		ExpiresAt:       effectiveExpires,
 		SubURL:          subURL,
 		V2RayTunLink:    v2rayTunLink,
 		Configs:         configs,
