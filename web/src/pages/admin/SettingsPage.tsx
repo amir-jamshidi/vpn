@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertOctagon, CheckCircle2, DatabaseBackup, Download, KeyRound, Save, ShieldOff } from "lucide-react";
+import { AlertOctagon, CheckCircle2, DatabaseBackup, Download, Eye, EyeOff, KeyRound, Save, ShieldOff } from "lucide-react";
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle, Input } from "@/components/ui/primitives";
+import { Card, CardContent, CardHeader, CardTitle, ConfirmModal, Input, StatusDot, Switch } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
 
 export function SettingsPage() {
@@ -19,6 +19,10 @@ export function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPasswords, setShowPasswords] = useState(false);
+
+  // Kill Switch confirm modal state
+  const [killConfirmMode, setKillConfirmMode] = useState<"kill" | "restore" | null>(null);
 
   const { data: settings } = useQuery({
     queryKey: ["settings"],
@@ -116,6 +120,7 @@ export function SettingsPage() {
       qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["nodes"] });
       qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      setKillConfirmMode(null);
       toast(kill ? "خاموش‌سازی اضطراری کل شبکه اجرا شد" : "کل شبکه به حالت عادی بازگشت", kill ? "error" : "success");
     },
     onError: (err: any) => toast(err.response?.data?.error || "خطا در عملیات اضطراری", "error"),
@@ -169,20 +174,15 @@ export function SettingsPage() {
             />
           </div>
 
-          <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 cursor-pointer">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-3">
             <div>
               <div className="text-xs font-medium text-zinc-200">Auto-Failover هوشمند مسیرها</div>
               <div className="text-[11px] text-zinc-500 mt-0.5">
                 مخفی‌سازی خودکار سرورهای خارج آفلاین از لینک اشتراک کاربران
               </div>
             </div>
-            <input
-              type="checkbox"
-              checked={autoFailover}
-              onChange={(e) => setAutoFailover(e.target.checked)}
-              className="h-4 w-4 accent-sky-500 cursor-pointer"
-            />
-          </label>
+            <Switch checked={autoFailover} onCheckedChange={setAutoFailover} />
+          </div>
 
           <Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}>
             <Save className="h-4 w-4" />
@@ -193,17 +193,25 @@ export function SettingsPage() {
 
       {/* Admin Security */}
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-sky-400" />
             تغییر رمز عبور ادمین
           </CardTitle>
+          <button
+            type="button"
+            onClick={() => setShowPasswords((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 transition-colors cursor-pointer"
+          >
+            {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            {showPasswords ? "مخفی" : "نمایش"}
+          </button>
         </CardHeader>
         <CardContent className="space-y-3.5">
           <div className="space-y-1.5">
             <label className="text-xs text-zinc-400">رمز عبور فعلی</label>
             <Input
-              type="password"
+              type={showPasswords ? "text" : "password"}
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               dir="ltr"
@@ -213,7 +221,7 @@ export function SettingsPage() {
             <div className="space-y-1.5">
               <label className="text-xs text-zinc-400">رمز عبور جدید (حداقل ۸ کاراکتر)</label>
               <Input
-                type="password"
+                type={showPasswords ? "text" : "password"}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 dir="ltr"
@@ -222,7 +230,7 @@ export function SettingsPage() {
             <div className="space-y-1.5">
               <label className="text-xs text-zinc-400">تکرار رمز عبور جدید</label>
               <Input
-                type="password"
+                type={showPasswords ? "text" : "password"}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 dir="ltr"
@@ -262,11 +270,16 @@ export function SettingsPage() {
 
       {/* Global Kill Switch */}
       <Card className="border-red-500/25 bg-red-950/10">
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle className="flex items-center gap-2 text-red-400">
             <AlertOctagon className="h-4 w-4" />
             خاموش‌سازی اضطراری کل شبکه
           </CardTitle>
+          <StatusDot
+            tone={globalKilled ? "danger" : "online"}
+            label={globalKilled ? "شبکه قفل است" : "وضعیت عادی"}
+            pulse={globalKilled}
+          />
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-xs text-zinc-400 leading-relaxed">
@@ -277,18 +290,14 @@ export function SettingsPage() {
             <Button
               variant="destructive"
               disabled={killAllMut.isPending}
-              onClick={() => {
-                if (confirm("آیا مطمئن هستید کل سرورهای شبکه فوراً خاموش شوند؟")) {
-                  killAllMut.mutate(true);
-                }
-              }}
+              onClick={() => setKillConfirmMode("kill")}
             >
               <ShieldOff className="h-4 w-4" />
               خاموش کردن همه سرورها
             </Button>
 
             {globalKilled && (
-              <Button disabled={killAllMut.isPending} onClick={() => killAllMut.mutate(false)}>
+              <Button disabled={killAllMut.isPending} onClick={() => setKillConfirmMode("restore")}>
                 <CheckCircle2 className="h-4 w-4" />
                 بازگردانی کل شبکه
               </Button>
@@ -296,6 +305,21 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+
+      <ConfirmModal
+        open={!!killConfirmMode}
+        onClose={() => setKillConfirmMode(null)}
+        onConfirm={() => killAllMut.mutate(killConfirmMode === "kill")}
+        title={killConfirmMode === "kill" ? "خاموش‌سازی اضطراری کل شبکه" : "بازگردانی کل شبکه"}
+        description={
+          killConfirmMode === "kill"
+            ? "آیا مطمئن هستید که می‌خواهید سرویس Xray روی تمام سرورهای ایران و خارج را فوراً متوقف و قفل کنید؟ اتصال همه کاربران بلافاصله قطع خواهد شد."
+            : "حالت خاموشی اضطراری برداشته شده و سرویس Xray روی تمام سرورهای شبکه دوباره فعال می‌شود."
+        }
+        confirmLabel={killConfirmMode === "kill" ? "بله، همه سرورها خاموش شوند" : "بازگردانی کل شبکه"}
+        tone={killConfirmMode === "kill" ? "danger" : "success"}
+        loading={killAllMut.isPending}
+      />
     </div>
   );
 }

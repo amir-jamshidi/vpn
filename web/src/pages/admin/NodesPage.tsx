@@ -23,7 +23,7 @@ import {
 import { api } from "@/api/client";
 import type { NodeItem, NodeRouteItem } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle, Input, Modal, PageLoader, StatusDot } from "@/components/ui/primitives";
+import { Card, CardContent, CardHeader, CardTitle, ConfirmModal, Input, Modal, PageLoader, StatusDot, Switch } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
 import { copyToClipboard, formatBytes } from "@/lib/utils";
 
@@ -97,6 +97,15 @@ export function NodesPage() {
   const [editingRoute, setEditingRoute] = useState<NodeRouteItem | null>(null);
   const [copiedId, setCopiedId] = useState<string>("");
   const [checkingAll, setCheckingAll] = useState(false);
+  const [confirmNodeAction, setConfirmNodeAction] = useState<{
+    node: NodeItem;
+    type: "delete" | "kill" | "restart";
+  } | null>(null);
+  const [confirmRouteAction, setConfirmRouteAction] = useState<{
+    route: NodeRouteItem;
+    type: "delete" | "disable";
+  } | null>(null);
+  const [busyActionKey, setBusyActionKey] = useState<string>("");
 
   const { data: nodes = [], isLoading } = useQuery<NodeItem[]>({
     queryKey: ["nodes"],
@@ -142,6 +151,7 @@ export function NodesPage() {
     register,
     handleSubmit,
     watch,
+    setValue,
     reset,
     formState: { errors, isSubmitting },
   } = useForm<NodeFormValues>({
@@ -358,6 +368,7 @@ export function NodesPage() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["routes"] });
+      setConfirmRouteAction(null);
       toast("وضعیت مسیر به‌روزرسانی شد", "success");
     },
     onError: (err: any) => {
@@ -369,6 +380,7 @@ export function NodesPage() {
     mutationFn: async (id: string) => (await api.delete(`/routes/${id}`)).data,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["routes"] });
+      setConfirmRouteAction(null);
       toast("مسیر حذف و سرور ایران سینک شد", "success");
     },
     onError: (err: any) => {
@@ -378,12 +390,14 @@ export function NodesPage() {
 
   const actionMut = useMutation({
     mutationFn: async ({ id, action, body }: { id: string; action: string; body?: any }) => {
+      setBusyActionKey(`${id}:${action}`);
       if (action === "delete") return api.delete(`/nodes/${id}`);
       return api.post(`/nodes/${id}/${action}`, body || {});
     },
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: ["nodes"] });
       qc.invalidateQueries({ queryKey: ["routes"] });
+      setConfirmNodeAction(null);
       const labels: Record<string, string> = {
         check: "سلامت سرور بررسی شد",
         sync: "کانفیگ با موفقیت سینک شد",
@@ -395,6 +409,9 @@ export function NodesPage() {
     },
     onError: (err: any) => {
       toast(err.response?.data?.error || "خطا در ارتباط با Node Agent", "error");
+    },
+    onSettled: () => {
+      setBusyActionKey("");
     },
   });
 
@@ -456,8 +473,14 @@ export function NodesPage() {
         </Card>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
-          {nodes.map((node) => (
-            <Card key={node.id} className={node.is_killed ? "border-red-500/35" : ""}>
+          {nodes.map((node) => {
+            const metricBarColor = (val: number) =>
+              val > 85 ? "bg-red-400" : val > 70 ? "bg-amber-400" : "bg-sky-400";
+            return (
+            <Card
+              key={node.id}
+              className={node.is_killed ? "border-red-500/35 bg-red-950/[0.08]" : "hover:border-white/[0.13]"}
+            >
               <CardHeader className="flex flex-row items-start justify-between gap-3 pb-3">
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2.5">
@@ -515,11 +538,23 @@ export function NodesPage() {
                     <div className="font-mono font-semibold mt-0.5 tabular text-zinc-100" dir="ltr">
                       {node.cpu_percent.toFixed(0)}%
                     </div>
+                    <div className="mx-auto mt-1.5 h-1 w-10 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${metricBarColor(node.cpu_percent)}`}
+                        style={{ width: `${Math.min(100, Math.max(0, node.cpu_percent))}%` }}
+                      />
+                    </div>
                   </div>
                   <div>
                     <div className="text-[11px] text-zinc-500">RAM</div>
                     <div className="font-mono font-semibold mt-0.5 tabular text-zinc-100" dir="ltr">
                       {node.ram_percent.toFixed(0)}%
+                    </div>
+                    <div className="mx-auto mt-1.5 h-1 w-10 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${metricBarColor(node.ram_percent)}`}
+                        style={{ width: `${Math.min(100, Math.max(0, node.ram_percent))}%` }}
+                      />
                     </div>
                   </div>
                   <div>
@@ -531,6 +566,12 @@ export function NodesPage() {
                       dir="ltr"
                     >
                       {node.disk_percent.toFixed(0)}%
+                    </div>
+                    <div className="mx-auto mt-1.5 h-1 w-10 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${metricBarColor(node.disk_percent)}`}
+                        style={{ width: `${Math.min(100, Math.max(0, node.disk_percent))}%` }}
+                      />
                     </div>
                   </div>
                 </div>
@@ -565,33 +606,35 @@ export function NodesPage() {
                   <Button
                     size="sm"
                     variant="outline"
+                    disabled={busyActionKey === `${node.id}:check`}
                     onClick={() => actionMut.mutate({ id: node.id, action: "check" })}
                   >
-                    <Activity className="h-3.5 w-3.5" />
+                    <Activity className={`h-3.5 w-3.5 ${busyActionKey === `${node.id}:check` ? "animate-pulse text-sky-400" : ""}`} />
                     سلامت
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
+                    disabled={busyActionKey === `${node.id}:sync`}
                     onClick={() => actionMut.mutate({ id: node.id, action: "sync" })}
                   >
-                    <UploadCloud className="h-3.5 w-3.5" />
+                    <UploadCloud className={`h-3.5 w-3.5 ${busyActionKey === `${node.id}:sync` ? "animate-pulse text-sky-400" : ""}`} />
                     سینک
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
                     title="ری‌استارت Xray"
-                    onClick={() => actionMut.mutate({ id: node.id, action: "restart" })}
+                    disabled={busyActionKey === `${node.id}:restart`}
+                    onClick={() => setConfirmNodeAction({ node, type: "restart" })}
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className={`h-3.5 w-3.5 ${busyActionKey === `${node.id}:restart` ? "animate-spin text-sky-400" : ""}`} />
                   </Button>
                   <Button
                     size="sm"
                     variant={node.is_killed ? "default" : "destructive"}
-                    onClick={() =>
-                      actionMut.mutate({ id: node.id, action: "kill", body: { kill: !node.is_killed } })
-                    }
+                    disabled={busyActionKey === `${node.id}:kill`}
+                    onClick={() => setConfirmNodeAction({ node, type: "kill" })}
                   >
                     <Power className="h-3.5 w-3.5" />
                     {node.is_killed ? "روشن کردن" : "توقف"}
@@ -601,18 +644,15 @@ export function NodesPage() {
                     variant="ghost"
                     className="text-zinc-500 hover:text-red-400 mr-auto"
                     title="حذف سرور"
-                    onClick={() => {
-                      if (confirm(`سرور ${node.name} حذف شود؟`)) {
-                        actionMut.mutate({ id: node.id, action: "delete" });
-                      }
-                    }}
+                    onClick={() => setConfirmNodeAction({ node, type: "delete" })}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </CardContent>
             </Card>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -689,7 +729,17 @@ export function NodesPage() {
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    <Button size="sm" variant="ghost" onClick={() => toggleRouteMut.mutate(rt)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        if (rt.is_active) {
+                          setConfirmRouteAction({ route: rt, type: "disable" });
+                        } else {
+                          toggleRouteMut.mutate(rt);
+                        }
+                      }}
+                    >
                       {rt.is_active ? "غیرفعال" : "فعال"}
                     </Button>
                     <Button size="sm" variant="ghost" onClick={() => openEditRouteModal(rt)}>
@@ -699,11 +749,7 @@ export function NodesPage() {
                       size="icon"
                       variant="ghost"
                       className="text-zinc-500 hover:text-red-400"
-                      onClick={() => {
-                        if (confirm(`مسیر «${rt.name}» حذف شود؟`)) {
-                          deleteRouteMut.mutate(rt.id);
-                        }
-                      }}
+                      onClick={() => setConfirmRouteAction({ route: rt, type: "delete" })}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -847,10 +893,13 @@ export function NodesPage() {
           </div>
 
           {editingNode && (
-            <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-              <input type="checkbox" {...register("is_active")} className="rounded border-zinc-700" />
-              سرور فعال باشد
-            </label>
+            <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5">
+              <span className="text-xs font-medium text-zinc-200">سرور فعال باشد</span>
+              <Switch
+                checked={!!watch("is_active")}
+                onCheckedChange={(v) => setValue("is_active", v)}
+              />
+            </div>
           )}
 
           <div className="flex justify-end gap-2 pt-2">
@@ -951,10 +1000,13 @@ export function NodesPage() {
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-            <input type="checkbox" {...routeForm.register("is_active")} className="rounded border-zinc-700" />
-            مسیر فعال باشد
-          </label>
+          <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5">
+            <span className="text-xs font-medium text-zinc-200">مسیر فعال باشد</span>
+            <Switch
+              checked={!!routeForm.watch("is_active")}
+              onCheckedChange={(v) => routeForm.setValue("is_active", v)}
+            />
+          </div>
 
           <div className="flex justify-end gap-2 pt-2">
             <Button
@@ -974,6 +1026,89 @@ export function NodesPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Node Action Confirm Modal */}
+      <ConfirmModal
+        open={!!confirmNodeAction}
+        onClose={() => setConfirmNodeAction(null)}
+        onConfirm={() => {
+          if (!confirmNodeAction) return;
+          const { node, type } = confirmNodeAction;
+          if (type === "delete") {
+            actionMut.mutate({ id: node.id, action: "delete" });
+          } else if (type === "restart") {
+            actionMut.mutate({ id: node.id, action: "restart" });
+          } else {
+            actionMut.mutate({ id: node.id, action: "kill", body: { kill: !node.is_killed } });
+          }
+        }}
+        title={
+          confirmNodeAction?.type === "delete"
+            ? "حذف سرور"
+            : confirmNodeAction?.type === "restart"
+              ? "ری‌استارت هسته Xray"
+              : confirmNodeAction?.node.is_killed
+                ? "روشن کردن مجدد سرور"
+                : "توقف اضطراری سرور"
+        }
+        description={
+          confirmNodeAction?.type === "delete"
+            ? "با حذف این سرور، تمام مسیرهای وابسته و تنظیمات آن از پنل پاک می‌شود. این عملیات قابل بازگشت نیست."
+            : confirmNodeAction?.type === "restart"
+              ? "هسته Xray روی این سرور ری‌استارت می‌شود و اتصال کاربران متصل برای چند ثانیه قطع خواهد شد."
+              : confirmNodeAction?.node.is_killed
+                ? "حالت توقف اضطراری این سرور برداشته شده و سرویس Xray دوباره فعال می‌شود."
+                : "سرویس Xray روی این سرور بلافاصله متوقف و قفل می‌شود و تمام کاربران متصل قطع خواهند شد."
+        }
+        highlight={
+          confirmNodeAction
+            ? `${confirmNodeAction.node.name} (${confirmNodeAction.node.public_ip})`
+            : undefined
+        }
+        confirmLabel={
+          confirmNodeAction?.type === "delete"
+            ? "حذف سرور"
+            : confirmNodeAction?.type === "restart"
+              ? "ری‌استارت Xray"
+              : confirmNodeAction?.node.is_killed
+                ? "روشن کردن سرور"
+                : "توقف سرور"
+        }
+        tone={
+          confirmNodeAction?.type === "delete"
+            ? "danger"
+            : confirmNodeAction?.type === "restart"
+              ? "warning"
+              : confirmNodeAction?.node.is_killed
+                ? "success"
+                : "danger"
+        }
+        loading={actionMut.isPending}
+      />
+
+      {/* Route Action Confirm Modal */}
+      <ConfirmModal
+        open={!!confirmRouteAction}
+        onClose={() => setConfirmRouteAction(null)}
+        onConfirm={() => {
+          if (!confirmRouteAction) return;
+          if (confirmRouteAction.type === "delete") {
+            deleteRouteMut.mutate(confirmRouteAction.route.id);
+          } else {
+            toggleRouteMut.mutate(confirmRouteAction.route);
+          }
+        }}
+        title={confirmRouteAction?.type === "delete" ? "حذف مسیر تانل" : "غیرفعال کردن مسیر"}
+        description={
+          confirmRouteAction?.type === "delete"
+            ? "این مسیر از سرور ایران حذف و کانفیگ سینک می‌شود. کاربران دیگر به این لوکیشن دسترسی نخواهند داشت."
+            : "با غیرفعال کردن این مسیر، لوکیشن مربوطه از اشتراک کاربران مخفی و اتصال روی آن قطع می‌شود."
+        }
+        highlight={confirmRouteAction?.route.name}
+        confirmLabel={confirmRouteAction?.type === "delete" ? "حذف مسیر" : "غیرفعال کردن"}
+        tone={confirmRouteAction?.type === "delete" ? "danger" : "warning"}
+        loading={deleteRouteMut.isPending || toggleRouteMut.isPending}
+      />
     </div>
   );
 }

@@ -24,7 +24,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setItem({ id: Date.now(), message, kind });
     timerRef.current = window.setTimeout(() => {
       setItem(null);
-    }, 2600);
+    }, 3000);
+  }, []);
+
+  const dismiss = useCallback(() => {
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    setItem(null);
   }, []);
 
   return (
@@ -34,7 +39,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         <div
           key={item.id}
           role="status"
-          className="animate-toast fixed bottom-6 left-1/2 z-[100] flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-white/10 bg-zinc-900/95 px-4 py-2.5 text-xs font-medium text-zinc-100 shadow-2xl backdrop-blur-md"
+          onClick={dismiss}
+          title="بستن"
+          className="animate-toast fixed bottom-6 left-1/2 z-[100] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-full border border-white/12 bg-zinc-900/95 px-4 py-2.5 text-xs font-medium text-zinc-100 shadow-2xl backdrop-blur-md cursor-pointer transition-opacity hover:opacity-90"
         >
           {item.kind === "success" && (
             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">

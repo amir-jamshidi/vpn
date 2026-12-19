@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { AtlasLogo } from "@/components/AtlasLogo";
+import { ConfirmModal } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 
 const navItems = [
@@ -24,9 +25,11 @@ export function AdminLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
 
   const logout = () => {
     localStorage.removeItem("atlasvpn_token");
+    setLogoutConfirmOpen(false);
     navigate("/login");
   };
 
@@ -58,13 +61,16 @@ export function AdminLayout() {
               to={item.to}
               onClick={() => setMobileOpen(false)}
               className={cn(
-                "flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-all duration-150",
+                "relative flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-all duration-150",
                 active
-                  ? "bg-sky-500/12 text-sky-300 font-semibold"
-                  : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
+                  ? "bg-sky-500/12 text-sky-300 font-semibold shadow-[inset_0_0_0_1px_rgba(56,189,248,0.16)]"
+                  : "text-zinc-400 hover:bg-white/[0.045] hover:text-zinc-100"
               )}
             >
-              <Icon className={cn("h-4 w-4", active ? "text-sky-400" : "text-zinc-500")} />
+              {active && (
+                <span className="absolute right-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-l-full bg-sky-400" />
+              )}
+              <Icon className={cn("h-4 w-4 transition-colors", active ? "text-sky-400" : "text-zinc-500")} />
               {item.label}
             </Link>
           );
@@ -81,7 +87,11 @@ export function AdminLayout() {
           خاموشی اضطراری
         </Link>
         <button
-          onClick={logout}
+          type="button"
+          onClick={() => {
+            setMobileOpen(false);
+            setLogoutConfirmOpen(true);
+          }}
           className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100 transition-colors cursor-pointer"
         >
           <LogOut className="h-4 w-4" />
@@ -101,12 +111,12 @@ export function AdminLayout() {
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-50 flex lg:hidden bg-black/70 backdrop-blur-sm"
+          className="animate-backdrop fixed inset-0 z-50 flex lg:hidden bg-black/70 backdrop-blur-sm"
           onClick={(e) => {
             if (e.target === e.currentTarget) setMobileOpen(false);
           }}
         >
-          <aside className="flex h-full w-64 flex-col border-l border-white/10 bg-[#0d0d10] p-4 shadow-2xl">
+          <aside className="animate-drawer flex h-full w-64 flex-col border-l border-white/10 bg-[#0d0d10] p-4 shadow-2xl">
             {sidebarContent}
           </aside>
         </div>
@@ -120,8 +130,9 @@ export function AdminLayout() {
             <span className="font-bold text-sm">Atlas</span>
           </div>
           <button
+            type="button"
             onClick={() => setMobileOpen(true)}
-            className="rounded-lg p-2 text-zinc-300 hover:bg-white/[0.06] cursor-pointer"
+            className="rounded-lg p-2 text-zinc-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
             aria-label="منو"
           >
             <Menu className="h-5 w-5" />
@@ -129,11 +140,21 @@ export function AdminLayout() {
         </header>
 
         <main className="flex-1 overflow-x-hidden p-5 sm:p-6 lg:p-8">
-          <div className="mx-auto max-w-6xl animate-fade-in">
+          <div key={pathname} className="mx-auto max-w-6xl animate-fade-in">
             <Outlet />
           </div>
         </main>
       </div>
+
+      <ConfirmModal
+        open={logoutConfirmOpen}
+        onClose={() => setLogoutConfirmOpen(false)}
+        onConfirm={logout}
+        title="خروج از پنل مدیریت"
+        description="آیا مطمئن هستید می‌خواهید از حساب مدیریت خارج شوید؟ برای دسترسی مجدد نیاز به ورود دوباره خواهید داشت."
+        confirmLabel="خروج از حساب"
+        tone="warning"
+      />
     </div>
   );
 }

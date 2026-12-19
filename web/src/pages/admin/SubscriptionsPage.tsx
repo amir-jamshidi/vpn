@@ -24,11 +24,12 @@ import {
   Share2,
   SlidersHorizontal,
   Trash2,
+  X,
 } from "lucide-react";
 import { api } from "@/api/client";
 import type { PlanItem, SubscriptionItem } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, Input, Modal, PageLoader, StatusDot } from "@/components/ui/primitives";
+import { Card, CardContent, ConfirmModal, Input, Modal, PageLoader, StatusDot } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
 import {
   buildShareMessage,
@@ -117,6 +118,9 @@ export function SubscriptionsPage() {
   const [copiedKey, setCopiedKey] = useState<string>("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterMode>("all");
+  const [confirmDeleteSub, setConfirmDeleteSub] = useState<SubscriptionItem | null>(null);
+  const [confirmToggleSub, setConfirmToggleSub] = useState<SubscriptionItem | null>(null);
+  const [confirmDeletePlan, setConfirmDeletePlan] = useState<PlanItem | null>(null);
   const secretClickRef = useRef<{ id: string; count: number; lastAt: number }>({
     id: "",
     count: 0,
@@ -358,8 +362,10 @@ export function SubscriptionsPage() {
     mutationFn: async (id: string) => api.delete(`/plans/${id}`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["plans"] });
+      setConfirmDeletePlan(null);
       toast("پلن حذف شد", "success");
     },
+    onError: (err: any) => toast(err.response?.data?.error || "خطا در حذف پلن", "error"),
   });
 
   const actionMut = useMutation({
@@ -369,6 +375,8 @@ export function SubscriptionsPage() {
     },
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: ["subscriptions"] });
+      setConfirmDeleteSub(null);
+      setConfirmToggleSub(null);
       const map: Record<string, string> = {
         toggle: "وضعیت اشتراک تغییر کرد",
         "reset-traffic": "حجم مصرفی ریست شد",
@@ -437,28 +445,28 @@ export function SubscriptionsPage() {
             </Button>
 
             {bulkMenuOpen && (
-              <div className="animate-modal absolute left-0 mt-2 w-64 origin-top-left rounded-2xl border border-white/10 bg-[#121216] p-1.5 shadow-2xl backdrop-blur-xl z-40">
+              <div className="animate-dropdown absolute left-0 mt-2 w-72 origin-top-left rounded-2xl border border-white/10 bg-[#121216]/95 p-1.5 shadow-2xl backdrop-blur-xl z-40 space-y-0.5">
                 <button
                   type="button"
                   onClick={() => {
                     setBulkMenuOpen(false);
                     setOpenFreezeModal(true);
                   }}
-                  className="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-right transition-colors hover:bg-white/[0.06] cursor-pointer"
+                  className="flex h-14 w-full items-center gap-3 rounded-xl px-3 text-right transition-colors hover:bg-white/[0.06] cursor-pointer"
                 >
                   <div
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                       timeFrozen ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"
                     }`}
                   >
                     {timeFrozen ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-zinc-100">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-zinc-100 leading-tight truncate">
                       {timeFrozen ? "آزادسازی زمان اشتراک‌ها" : "توقف زمان همه اشتراک‌ها"}
                     </div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5">
-                      {timeFrozen ? "ادامه شمارش و بازگرداندن مدت توقف" : "نگه داشتن مهلت همه کاربران هنگام اختلال"}
+                    <div className="text-[11px] text-zinc-500 mt-1 leading-tight truncate">
+                      {timeFrozen ? "ادامه شمارش و بازگرداندن مدت توقف" : "نگه داشتن مهلت کاربران هنگام اختلال"}
                     </div>
                   </div>
                 </button>
@@ -472,14 +480,18 @@ export function SubscriptionsPage() {
                     setBulkMenuOpen(false);
                     setOpenBulkDaysModal(true);
                   }}
-                  className="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-right transition-colors hover:bg-white/[0.06] cursor-pointer"
+                  className="flex h-14 w-full items-center gap-3 rounded-xl px-3 text-right transition-colors hover:bg-white/[0.06] cursor-pointer"
                 >
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
                     <Clock className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-zinc-100">افزودن زمان همگانی</div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5">اضافه کردن روز به همه اشتراک‌های فعال</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-zinc-100 leading-tight truncate">
+                      افزودن زمان همگانی
+                    </div>
+                    <div className="text-[11px] text-zinc-500 mt-1 leading-tight truncate">
+                      اضافه کردن روز به اشتراک‌های فعال
+                    </div>
                   </div>
                 </button>
 
@@ -490,14 +502,18 @@ export function SubscriptionsPage() {
                     setBulkMenuOpen(false);
                     setOpenBulkGBModal(true);
                   }}
-                  className="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-right transition-colors hover:bg-white/[0.06] cursor-pointer"
+                  className="flex h-14 w-full items-center gap-3 rounded-xl px-3 text-right transition-colors hover:bg-white/[0.06] cursor-pointer"
                 >
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-400">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400">
                     <HardDrive className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-zinc-100">افزودن حجم همگانی</div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5">اضافه کردن گیگابایت به همه اشتراک‌های فعال</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-zinc-100 leading-tight truncate">
+                      افزودن حجم همگانی
+                    </div>
+                    <div className="text-[11px] text-zinc-500 mt-1 leading-tight truncate">
+                      اضافه کردن گیگابایت به اشتراک‌های فعال
+                    </div>
                   </div>
                 </button>
               </div>
@@ -528,7 +544,7 @@ export function SubscriptionsPage() {
             size="sm"
             variant="outline"
             disabled={timeFreezeMut.isPending}
-            onClick={() => timeFreezeMut.mutate(false)}
+            onClick={() => setOpenFreezeModal(true)}
           >
             <PlayCircle className="h-3.5 w-3.5 text-emerald-400" />
             ادامه زمان اشتراک‌ها
@@ -544,11 +560,21 @@ export function SubscriptionsPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="جستجو بر اساس نام اشتراک یا کاربر..."
-            className="pr-10 h-9 text-xs"
+            className="pr-10 pl-8 h-9 text-xs"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 transition-colors cursor-pointer"
+              aria-label="پاک کردن جستجو"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-1 rounded-xl border border-white/[0.07] bg-zinc-900/60 p-1">
+        <div className="flex items-center gap-1 overflow-x-auto max-w-full rounded-xl border border-white/[0.07] bg-zinc-900/60 p-1">
           {(
             [
               { id: "all", label: `همه (${subs.length})` },
@@ -560,10 +586,11 @@ export function SubscriptionsPage() {
           ).map((tab) => (
             <button
               key={tab.id}
+              type="button"
               onClick={() => setFilter(tab.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 cursor-pointer ${
                 filter === tab.id
-                  ? "bg-white/10 text-white"
+                  ? "bg-white/10 text-white shadow-sm"
                   : "text-zinc-500 hover:text-zinc-200"
               }`}
             >
@@ -575,15 +602,29 @@ export function SubscriptionsPage() {
 
       {/* Subscriptions Table */}
       <Card className="overflow-hidden">
-        <CardContent className="p-0 overflow-hidden">
+        <CardContent className="p-0 overflow-x-auto">
           {isLoading ? (
             <PageLoader label="در حال بارگذاری اشتراک‌ها..." />
           ) : filteredSubs.length === 0 ? (
-            <div className="py-12 text-center text-sm text-zinc-500">
-              {subs.length === 0 ? "هنوز اشتراکی ساخته نشده است." : "موردی با این فیلتر پیدا نشد."}
+            <div className="py-14 text-center space-y-3">
+              <p className="text-sm text-zinc-500">
+                {subs.length === 0 ? "هنوز اشتراکی ساخته نشده است." : "موردی با این فیلتر پیدا نشد."}
+              </p>
+              {(search || filter !== "all") && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSearch("");
+                    setFilter("all");
+                  }}
+                >
+                  پاک کردن فیلترها
+                </Button>
+              )}
             </div>
           ) : (
-            <table className="w-full text-right text-sm">
+            <table className="w-full min-w-[680px] text-right text-sm">
               <thead className="border-b border-white/[0.06] text-[11px] text-zinc-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">اشتراک</th>
@@ -716,7 +757,13 @@ export function SubscriptionsPage() {
                             size="icon"
                             variant="ghost"
                             title={sub.status === "active" ? "قطع اشتراک" : "فعال‌سازی"}
-                            onClick={() => actionMut.mutate({ id: sub.id, action: "toggle" })}
+                            onClick={() => {
+                              if (sub.status === "active") {
+                                setConfirmToggleSub(sub);
+                              } else {
+                                actionMut.mutate({ id: sub.id, action: "toggle" });
+                              }
+                            }}
                           >
                             <Power
                               className={
@@ -730,11 +777,7 @@ export function SubscriptionsPage() {
                             size="icon"
                             variant="ghost"
                             title="حذف اشتراک"
-                            onClick={() => {
-                              if (confirm(`اشتراک «${sub.name}» حذف شود؟`)) {
-                                actionMut.mutate({ id: sub.id, action: "delete" });
-                              }
-                            }}
+                            onClick={() => setConfirmDeleteSub(sub)}
                           >
                             <Trash2 className="h-4 w-4 text-zinc-500 hover:text-red-400" />
                           </Button>
@@ -880,7 +923,7 @@ export function SubscriptionsPage() {
                     size="icon"
                     variant="ghost"
                     className="text-zinc-500 hover:text-red-400"
-                    onClick={() => deletePlanMut.mutate(p.id)}
+                    onClick={() => setConfirmDeletePlan(p)}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -1234,6 +1277,54 @@ export function SubscriptionsPage() {
           </div>
         )}
       </Modal>
+      {/* Confirm Modals */}
+      <ConfirmModal
+        open={!!confirmDeleteSub}
+        onClose={() => setConfirmDeleteSub(null)}
+        onConfirm={() => {
+          if (confirmDeleteSub) {
+            actionMut.mutate({ id: confirmDeleteSub.id, action: "delete" });
+          }
+        }}
+        title="حذف اشتراک"
+        description="آیا از حذف کامل این اشتراک مطمئن هستید؟ دسترسی کاربر بلافاصله قطع شده و این عملیات قابل بازگشت نیست."
+        highlight={confirmDeleteSub?.name}
+        confirmLabel="حذف اشتراک"
+        tone="danger"
+        loading={actionMut.isPending}
+      />
+
+      <ConfirmModal
+        open={!!confirmToggleSub}
+        onClose={() => setConfirmToggleSub(null)}
+        onConfirm={() => {
+          if (confirmToggleSub) {
+            actionMut.mutate({ id: confirmToggleSub.id, action: "toggle" });
+          }
+        }}
+        title="قطع موقت اشتراک"
+        description="با غیرفعال کردن این اشتراک، اتصال کاربر فوراً قطع می‌شود تا زمانی که دوباره فعالش کنید."
+        highlight={confirmToggleSub?.name}
+        confirmLabel="قطع اشتراک"
+        tone="warning"
+        loading={actionMut.isPending}
+      />
+
+      <ConfirmModal
+        open={!!confirmDeletePlan}
+        onClose={() => setConfirmDeletePlan(null)}
+        onConfirm={() => {
+          if (confirmDeletePlan) {
+            deletePlanMut.mutate(confirmDeletePlan.id);
+          }
+        }}
+        title="حذف پلن آماده"
+        description="این پلن از لیست پلن‌های آماده حذف خواهد شد. اشتراک‌های قبلی تحت تأثیر قرار نمی‌گیرند."
+        highlight={confirmDeletePlan?.name}
+        confirmLabel="حذف پلن"
+        tone="danger"
+        loading={deletePlanMut.isPending}
+      />
     </div>
   );
 }

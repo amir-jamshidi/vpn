@@ -95,7 +95,10 @@ export function UserSubPage() {
         {/* Clean Minimal Header */}
         <div className="flex items-center justify-between px-1">
           <div className="flex items-center gap-3">
-            <AtlasLogo size={40} />
+            <div className="relative">
+              <div className="absolute -inset-1.5 rounded-full bg-sky-500/15 blur-md" />
+              <AtlasLogo size={40} className="relative" />
+            </div>
             <div>
               <h1 className="text-base font-bold text-white leading-tight">{data.brand_name}</h1>
               <p className="text-xs text-zinc-400 mt-0.5">{data.name}</p>
@@ -279,10 +282,11 @@ export function UserSubPage() {
                 ).map((t) => (
                   <button
                     key={t.id}
+                    type="button"
                     onClick={() => setGuideTab(t.id)}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-all duration-150 cursor-pointer ${
                       guideTab === t.id
-                        ? "bg-white/10 text-white"
+                        ? "bg-white/10 text-white shadow-sm"
                         : "text-zinc-500 hover:text-zinc-300"
                     }`}
                   >

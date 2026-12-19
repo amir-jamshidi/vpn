@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, AlertTriangle, HardDrive, KeyRound, Server, TrendingUp, Zap } from "lucide-react";
+import { Activity, AlertTriangle, HardDrive, KeyRound, PauseCircle, Server, TrendingUp, Zap } from "lucide-react";
 import { api } from "@/api/client";
 import type { DashboardStats, TrafficChartPoint } from "@/types";
 import { Card, CardContent, CardHeader, CardTitle, PageLoader, StatusDot } from "@/components/ui/primitives";
@@ -89,6 +90,17 @@ function TrafficAreaChart({ points }: { points: TrafficChartPoint[] }) {
             />
           )}
 
+          {activePoint && (
+            <line
+              x1={activePoint.x}
+              y1={padY}
+              x2={activePoint.x}
+              y2={h - padY}
+              stroke="rgba(56, 189, 248, 0.35)"
+              strokeDasharray="3 3"
+            />
+          )}
+
           {coords.map((c, idx) => (
             <g
               key={c.point.date}
@@ -96,7 +108,10 @@ function TrafficAreaChart({ points }: { points: TrafficChartPoint[] }) {
               onMouseLeave={() => setHovered(null)}
               className="cursor-pointer"
             >
-              <circle cx={c.x} cy={c.y} r="14" fill="transparent" />
+              <circle cx={c.x} cy={c.y} r="16" fill="transparent" />
+              {hovered === idx && (
+                <circle cx={c.x} cy={c.y} r="9" fill="rgba(56, 189, 248, 0.16)" />
+              )}
               <circle
                 cx={c.x}
                 cy={c.y}
@@ -144,26 +159,37 @@ export function DashboardPage() {
           <h2 className="text-xl font-bold text-white">داشبورد وضعیت شبکه</h2>
           <p className="text-xs text-zinc-500 mt-1">به‌روزرسانی خودکار هر ۱۵ ثانیه</p>
         </div>
-        {data.global_kill_switch && (
-          <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-400">
-            <AlertTriangle className="h-4 w-4" />
-            خاموش‌سازی اضطراری کل شبکه فعال است
-          </div>
-        )}
-        {data.time_frozen && (
-          <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-300">
-            ⏸ زمان اشتراک‌ها در حالت توقف (Freeze) است
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {data.global_kill_switch && (
+            <Link
+              to="/settings"
+              className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-400 hover:bg-red-500/15 transition-colors"
+            >
+              <AlertTriangle className="h-4 w-4" />
+              خاموش‌سازی اضطراری کل شبکه فعال است
+            </Link>
+          )}
+          {data.time_frozen && (
+            <Link
+              to="/subscriptions"
+              className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/15 transition-colors"
+            >
+              <PauseCircle className="h-4 w-4 text-amber-400" />
+              زمان اشتراک‌ها در حالت توقف (Freeze) است
+            </Link>
+          )}
+        </div>
       </div>
 
       {/* Minimal KPI Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
+        <Card className="hover:border-white/[0.13]">
           <CardContent className="p-5">
             <div className="flex items-center justify-between text-xs text-zinc-400">
               <span>سرورهای آنلاین</span>
-              <Server className="h-4 w-4 text-emerald-400/80" />
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10">
+                <Server className="h-4 w-4 text-emerald-400" />
+              </span>
             </div>
             <div className="mt-3 text-2xl font-bold tabular text-white">
               {data.online_nodes} <span className="text-sm font-normal text-zinc-500">/ {data.total_nodes}</span>
@@ -174,11 +200,13 @@ export function DashboardPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="hover:border-white/[0.13]">
           <CardContent className="p-5">
             <div className="flex items-center justify-between text-xs text-zinc-400">
               <span>اشتراک‌های فعال</span>
-              <KeyRound className="h-4 w-4 text-sky-400/80" />
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/10">
+                <KeyRound className="h-4 w-4 text-sky-400" />
+              </span>
             </div>
             <div className="mt-3 text-2xl font-bold tabular text-white">
               {data.active_subscriptions}{" "}
@@ -188,11 +216,13 @@ export function DashboardPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="hover:border-white/[0.13]">
           <CardContent className="p-5">
             <div className="flex items-center justify-between text-xs text-zinc-400">
               <span>ترافیک سرورها (غیرقابل ریست)</span>
-              <HardDrive className="h-4 w-4 text-cyan-400/80" />
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-500/10">
+                <HardDrive className="h-4 w-4 text-cyan-400" />
+              </span>
             </div>
             <div className="mt-3 text-2xl font-bold tabular text-white" dir="ltr">
               {formatBytes(data.iran_total_traffic_bytes || data.total_raw_traffic_bytes)}
@@ -205,11 +235,13 @@ export function DashboardPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="hover:border-white/[0.13]">
           <CardContent className="p-5">
             <div className="flex items-center justify-between text-xs text-zinc-400">
               <span>ضریب ترافیک سراسری</span>
-              <Zap className="h-4 w-4 text-amber-400/80" />
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/10">
+                <Zap className="h-4 w-4 text-amber-400" />
+              </span>
             </div>
             <div className="mt-3 text-2xl font-bold tabular text-white" dir="ltr">
               {data.global_multiplier}x
@@ -250,7 +282,10 @@ export function DashboardPage() {
           ) : (
             <div className="divide-y divide-white/[0.05]">
               {data.recent_alerts.map((alert) => (
-                <div key={alert.id} className="flex items-center justify-between py-3 gap-4">
+                <div
+                  key={alert.id}
+                  className="flex items-center justify-between rounded-lg px-2 py-3 gap-4 hover:bg-white/[0.025] transition-colors"
+                >
                   <div className="flex items-center gap-3 min-w-0">
                     <StatusDot
                       tone={
