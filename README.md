@@ -1,7 +1,7 @@
 # AtlasVPN — پلتفرم VPN مقیاس‌پذیر (ایران -> خارج)
 
 معماری استاندارد و قابل توسعه شامل:
-- **Control Plane (`backend/`):** Go + PostgreSQL + Redis + ارتباط امن mTLS با نودها + Health Check خودکار + ضریب ترافیک + Kill Switch اضطراری + آماده برای بات تلگرام و اپلیکیشن.
+- **Control Plane (`backend/`):** Go + PostgreSQL + Redis + ارتباط امن mTLS با نودها + Health Check خودکار + ضریب ترافیک + Kill Switch اضطراری + همراه با ربات آزمایشی تلگرام.
 - **Node Agent (`agent/`):** باینری سبک Go + هسته `Xray-core` (پروتکل VLESS + Reality بدون نیاز به دامنه) با کنترل Live کاربران بدون ری‌استارت.
 - **Admin & User Panel (`web/`):** React + Vite + TypeScript + Tailwind CSS + shadcn UI + React Hook Form + Zod + Axios + TanStack Query.
 - **Deployment (`deploy/`):** تنظیمات آماده Docker Compose و اسکریپت‌های Ubuntu 24.04 برای سرور فرانسه و سرور ایران (بدون نیاز به دامنه، با قابلیت ارتقای فوری به دامنه در آینده).
@@ -71,7 +71,10 @@ docker compose up -d --build
 
 ---
 
+## ربات فارسی تلگرام (آزمایشی)
+
+[راهنمای راه‌اندازی ربات](TELEGRAM.md) شامل تنظیمات مدیر، کاربران مجاز، قیمت‌گذاری، دعوت دوستان و آزمون خرید و تمدید است. ربات به صورت پیش‌فرض خاموش است. تأیید کاربر بدون استعلام بانکی اشتراک واقعی روی سرورهای متصل ایجاد می‌کند. فقط از پایگاه داده و سرور آزمایشی و اطلاعات کارت ساختگی استفاده کنید.
+
 ## گسترش در آینده
 - **اضافه کردن سرور جدید ایران یا خارج:** فقط `agent` را روی سرور جدید بالا بیاورید و در پنل ادمین اضافه کنید.
 - **اتصال به دامنه:** در `deploy/france/Caddyfile` و `deploy/iran/Caddyfile` به جای `:80` نام دامنه را قرار دهید تا Caddy خودکار HTTPS بگیرد.
-- **فاز بات تلگرام:** جداول `users.telegram_id`، `wallet_balance`، `plans`، `transactions` و `alert_events` در PostgreSQL از همین الان آماده‌اند.

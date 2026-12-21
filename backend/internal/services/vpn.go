@@ -105,7 +105,7 @@ func (s *VPNService) ListActiveSubscriptions(ctx context.Context) ([]models.Subs
 		       data_limit_bytes, raw_used_bytes, billed_used_bytes, traffic_multiplier,
 		       expires_at, max_connections, iran_direct, note, created_at, updated_at
 		FROM subscriptions
-		WHERE status = 'active'
+		WHERE status = 'active' AND NOT EXISTS (SELECT 1 FROM users WHERE id=subscriptions.user_id AND is_banned)
 		  AND (expires_at IS NULL OR expires_at > NOW())
 		  AND (data_limit_bytes = 0 OR billed_used_bytes < data_limit_bytes)
 	`)
@@ -378,6 +378,10 @@ func (s *VPNService) SyncAllIranEdgeNodes(ctx context.Context) {
 
 // BroadcastAddUser adds a subscription live across all active, non-killed nodes.
 func (s *VPNService) BroadcastAddUser(ctx context.Context, sub *models.Subscription) {
+	var allowed bool
+	if err := s.DB.Pool.QueryRow(ctx, "SELECT NOT u.is_banned FROM users u JOIN subscriptions s ON s.user_id=u.id WHERE s.id=$1", sub.ID).Scan(&allowed); err != nil || !allowed {
+		return
+	}
 	nodes, err := s.ListNodes(ctx, true)
 	if err != nil {
 		slog.Error("BroadcastAddUser list nodes failed", "error", err)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/atlasvpn/backend/internal/auth"
 	"github.com/atlasvpn/backend/internal/models"
+	"github.com/atlasvpn/backend/internal/services"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -105,7 +106,7 @@ func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.DB.Pool.Query(r.Context(), `
 		SELECT id, name, description, data_limit_bytes, duration_days, price,
 		       traffic_multiplier, max_connections, is_active, created_at, updated_at
-		FROM plans ORDER BY created_at DESC
+		FROM plans WHERE NOT bot_visible ORDER BY created_at DESC
 	`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -170,7 +171,11 @@ func (h *Handler) DeletePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid plan id")
 		return
 	}
-	_, err = h.DB.Pool.Exec(r.Context(), `DELETE FROM plans WHERE id = $1`, id)
+	deleted, err := h.DB.Pool.Exec(r.Context(), `DELETE FROM plans WHERE id = $1 AND NOT bot_visible`, id)
+	if err == nil && deleted.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "طرح پنل یافت نشد")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -273,25 +278,10 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 		expiresAt = &t
 	}
 
-	subToken, err := auth.GenerateSecureToken(24)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "token gen error")
-		return
-	}
-
-	var sub models.Subscription
-	err = h.DB.Pool.QueryRow(r.Context(), `
-		INSERT INTO subscriptions (
-			user_id, plan_id, name, sub_token, data_limit_bytes, traffic_multiplier, expires_at, max_connections, note
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		RETURNING id, user_id, plan_id, name, sub_token, xray_uuid, status,
-		          data_limit_bytes, raw_used_bytes, billed_used_bytes, traffic_multiplier,
-		          expires_at, max_connections, note, created_at, updated_at
-	`, userID, req.PlanID, req.Name, subToken, limitBytes, req.TrafficMultiplier, expiresAt, req.MaxConnections, req.Note).Scan(
-		&sub.ID, &sub.UserID, &sub.PlanID, &sub.Name, &sub.SubToken, &sub.XrayUUID, &sub.Status,
-		&sub.DataLimitBytes, &sub.RawUsedBytes, &sub.BilledUsedBytes, &sub.TrafficMultiplier,
-		&sub.ExpiresAt, &sub.MaxConnections, &sub.Note, &sub.CreatedAt, &sub.UpdatedAt,
-	)
+	sub, err := services.CreateSubscription(r.Context(), h.DB.Pool, models.Subscription{
+		UserID: userID, PlanID: req.PlanID, Name: req.Name, DataLimitBytes: limitBytes,
+		TrafficMultiplier: req.TrafficMultiplier, ExpiresAt: expiresAt, MaxConnections: req.MaxConnections, Note: req.Note,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -469,22 +459,7 @@ func (h *Handler) ExtendSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addBytes := int64(req.AddGB * 1024 * 1024 * 1024)
-	var sub models.Subscription
-	err = h.DB.Pool.QueryRow(r.Context(), `
-		UPDATE subscriptions
-		SET expires_at = CASE
-				WHEN $1 > 0 THEN GREATEST(COALESCE(expires_at, NOW()), NOW()) + ($1 || ' days')::interval
-				ELSE expires_at
-			END,
-			data_limit_bytes = CASE
-				WHEN $2 > 0 THEN data_limit_bytes + $2
-				ELSE data_limit_bytes
-			END,
-			status = CASE WHEN status IN ('expired', 'limited') THEN 'active' ELSE status END,
-			updated_at = NOW()
-		WHERE id = $3
-		RETURNING id, xray_uuid, status, data_limit_bytes, expires_at
-	`, req.AddDays, addBytes, id).Scan(&sub.ID, &sub.XrayUUID, &sub.Status, &sub.DataLimitBytes, &sub.ExpiresAt)
+	sub, err := services.ExtendSubscription(r.Context(), h.DB.Pool, id, req.AddDays, addBytes)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return

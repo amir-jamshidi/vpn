@@ -6,10 +6,13 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /atlasvpn-server ./cmd/server
 
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /atlasvpn-telegram ./cmd/telegram
+
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /atlasvpn-server /app/atlasvpn-server
+COPY --from=builder /atlasvpn-telegram /app/atlasvpn-telegram
 COPY migrations /app/migrations
 ENV MIGRATIONS_DIR=/app/migrations
 EXPOSE 8080
