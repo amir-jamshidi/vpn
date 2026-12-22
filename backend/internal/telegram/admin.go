@@ -78,7 +78,7 @@ func (c *chat) manage(a []string, old string) {
 			if st == "submitted" || st == "pending" {
 				bs = append(bs, btn("✅ تأیید و فعال‌سازی", fmt.Sprint("aapprove:", oid)), btn("❌ رد سفارش", fmt.Sprint("areject:", oid)))
 			}
-			c.say(fa(detail), append(bs, adminHome)...)
+			c.say(fa(detail), append(bs, btn("🔙 بازگشت به سفارش‌ها", "aorders"), adminHome)...)
 		} else {
 			c.invalid()
 		}
@@ -94,7 +94,7 @@ func (c *chat) manage(a []string, old string) {
 			c.invalid()
 			return
 		}
-		c.say(label(days, g)+" • "+money(price(c.rate, g, 0)), btn("ویرایش", "aask:plan:"+a[1]), toggle(on, "plan", a[1]), adminHome)
+		c.say(label(days, g)+" • "+money(price(c.rate, g, 0)), btn("ویرایش", "aask:plan:"+a[1]), toggle(on, "plan", a[1]), btn("🔙 بازگشت به طرح‌ها", "aplans"), adminHome)
 	case "acard":
 		var num, holder string
 		var on bool
@@ -102,14 +102,14 @@ func (c *chat) manage(a []string, old string) {
 			c.invalid()
 			return
 		}
-		c.say(num+" • "+holder, btn("ویرایش", "aask:card:"+a[1]), toggle(on, "card", a[1]), btn("حذف", "achange:delete:"+a[1]), adminHome)
+		c.say(num+" • "+holder, btn("ویرایش", "aask:card:"+a[1]), toggle(on, "card", a[1]), btn("حذف", "achange:delete:"+a[1]), btn("🔙 بازگشت به کارت‌ها", "acards"), adminHome)
 	case "agift":
 		var name string
 		if !c.one("SELECT name FROM subscriptions WHERE id=$1", parse(a[1]))(&name) {
 			c.invalid()
 			return
 		}
-		c.say(name, btn("حجم هدیه", "aask:gb:"+a[1]), btn("روز هدیه", "aask:days:"+a[1]), adminHome)
+		c.say(name, btn("حجم هدیه", "aask:gb:"+a[1]), btn("روز هدیه", "aask:days:"+a[1]), btn("🔙 بازگشت به کاربران", "ausers"), adminHome)
 	case "achange":
 		labels := map[string]string{
 			"refs":    "دعوت دوستان",
@@ -222,10 +222,18 @@ func (c *chat) directory(kind string, page int64) {
 		q = "SELECT concat('#',coalesce(NULLIF(order_code,''),id::text),' • ',amount,' تومان'),'aorder:'||id FROM bot_orders ORDER BY id DESC"
 	}
 	items := c.list(q+" LIMIT 16 OFFSET $1", page*15)
-	if len(items) > 15 {
-		items = append(items[:15], btn("صفحه بعد", fmt.Sprint(kind, ":", page+1)))
+	hasNext := len(items) > 15
+	if hasNext {
+		items = items[:15]
 	}
-	c.say(title, append(append(head, items...), adminHome)...)
+	var nav []button
+	if page > 0 {
+		nav = append(nav, btn("➡️ صفحه قبل", fmt.Sprint(kind, ":", page-1)))
+	}
+	if hasNext {
+		nav = append(nav, btn("⬅️ صفحه بعد", fmt.Sprint(kind, ":", page+1)))
+	}
+	c.say(title, append(append(append(head, items...), nav...), adminHome)...)
 }
 func (c *chat) user(s string) {
 	var id, wallet int64
@@ -243,5 +251,5 @@ func (c *chat) user(s string) {
 	} else {
 		bs = append(bs, btn("مسدود کردن", "achange:ban:"+key))
 	}
-	c.say(fmt.Sprintf("👤 %s • %s\n💰 موجودی کیف پول: %s\n\nاز دکمه‌های زیر می‌تونی به اشتراک‌های کاربر هدیه بدی، کیف پولش رو شارژ کنی یا پیام خصوصی بفرستی:", name, key, money(wallet)), append(bs, btn("💰 تغییر کیف پول", "aask:wallet:"+key), btn("✉️ ارسال پیام خصوصی", "aask:dm:"+key), btn("🎟 تخفیف سفارش بعدی", "aask:discount:"+key), adminHome)...)
+	c.say(fmt.Sprintf("👤 %s • %s\n💰 موجودی کیف پول: %s\n\nاز دکمه‌های زیر می‌تونی به اشتراک‌های کاربر هدیه بدی، کیف پولش رو شارژ کنی یا پیام خصوصی بفرستی:", name, key, money(wallet)), append(bs, btn("💰 تغییر کیف پول", "aask:wallet:"+key), btn("✉️ ارسال پیام خصوصی", "aask:dm:"+key), btn("🎟 تخفیف سفارش بعدی", "aask:discount:"+key), btn("🔙 بازگشت به کاربران", "ausers"), adminHome)...)
 }

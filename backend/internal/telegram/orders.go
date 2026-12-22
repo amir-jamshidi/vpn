@@ -98,7 +98,11 @@ func (c *chat) plans(target string) {
 	if c.custom {
 		rows = append(rows, []button{btn("⚙️ ساخت اشتراک دلخواه (مدت و حجم آزاد)", "custom:"+target)})
 	}
-	rows = append(rows, []button{home})
+	if target != "" {
+		rows = append(rows, []button{btn("🔙 بازگشت", "sub:"+target), home})
+	} else {
+		rows = append(rows, []button{home})
+	}
 	c.sayRows(fmt.Sprintf("%s\n\n%s\n\n💵 نرخ پایه هر گیگابایت: %s", title, desc, money(c.rate)), rows...)
 }
 func (c *chat) options(days int64, target string) {
@@ -126,7 +130,12 @@ func (c *chat) options(days int64, target string) {
 	if len(buttons) == 0 {
 		title = "😕 الان طرح فعالی توی این دسته وجود نداره.\nمی‌تونی دسته‌های دیگه یا «اشتراک دلخواه» رو امتحان کنی."
 	}
-	c.say(title, append(buttons, btn("🔙 بازگشت", "buy:"+target), home)...)
+	var btnRows [][]button
+	for _, b := range buttons {
+		btnRows = append(btnRows, []button{b})
+	}
+	btnRows = append(btnRows, []button{btn("🔙 بازگشت", "buy:"+target), home})
+	c.sayRows(title, btnRows...)
 }
 func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 	var pid, rid *uuid.UUID
@@ -193,7 +202,11 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 	} else {
 		text = fmt.Sprintf("🧾 پیش‌فاکتور %s • سفارش #%s\n\n📦 پلن انتخابی: %s\n🎟 تخفیف اعمال‌شده: %s٪\n💰 مبلغ قابل پرداخت: <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه\n\nمی‌تونی با موجودی کیف پولت همین الان و به صورت آنی پرداخت کنی 👇", html.EscapeString(title), fa(orderCode), label(days, g), fa(c.discount), amount, money(amount))
 	}
-	rows = append(rows, []button{btn("❌ لغو سفارش", fmt.Sprint("cancel:", order)), home})
+	backTarget := "buy:"
+	if target != uuid.Nil {
+		backTarget = "buy:" + compact(target)
+	}
+	rows = append(rows, []button{btn("🔙 بازگشت", backTarget), btn("❌ لغو سفارش", fmt.Sprint("cancel:", order))}, []button{home})
 	c.sayHTMLRows(text, rows...)
 }
 
@@ -202,7 +215,7 @@ func (c *chat) topupMenu() {
 		{btn("💵 ۱۰۰٬۰۰۰ تومان", "topup_amt:100000"), btn("💵 ۲۰۰٬۰۰۰ تومان", "topup_amt:200000")},
 		{btn("💵 ۵۰۰٬۰۰۰ تومان", "topup_amt:500000"), btn("💵 ۱٬۰۰۰٬۰۰۰ تومان", "topup_amt:1000000")},
 		{btn("✏️ وارد کردن مبلغ دلخواه", "topup_custom")},
-		{home},
+		{btn("🔙 بازگشت", "gifts"), home},
 	}
 	c.sayRows(fmt.Sprintf("➕ شارژ کیف پول اطلس\n\n💰 موجودی فعلی تو: %s\n\nبا شارژ کیف پول می‌تونی هر زمان خواستی بدون کارت‌به‌کارت و به صورت آنی اشتراک بخری یا تمدید کنی.\nمبلغ مورد نظرت رو انتخاب کن:", money(c.wallet)), rows...)
 }
@@ -229,7 +242,8 @@ func (c *chat) topupQuote(amount int64) {
 	text := fmt.Sprintf("💳 پیش‌فاکتور شارژ کیف پول • سفارش #%s\n\n💰 مبلغ شارژ (با کلیک کپی می‌شه): <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه%s\n\n📌 راهنمای پرداخت:\nمبلغ بالا رو به شماره کارت واریز کن، بعد روی دکمه «📤 ارسال رسید پرداخت» بزن و عکس فیش یا کد پیگیری رو بفرست تا به محض تأیید، موجودی کیف پولت شارژ بشه.", fa(orderCode), amount, money(amount), cardsText)
 	rows := append(copyRows,
 		[]button{btn("📤 ارسال رسید پرداخت", fmt.Sprint("receipt:", order))},
-		[]button{btn("❌ لغو سفارش", fmt.Sprint("cancel:", order)), home},
+		[]button{btn("🔙 بازگشت", "topup"), btn("❌ لغو سفارش", fmt.Sprint("cancel:", order))},
+		[]button{home},
 	)
 	c.sayHTMLRows(text, rows...)
 }
@@ -593,7 +607,10 @@ func (c *chat) subscription(id uuid.UUID, action string) {
 			return
 		}
 		if action == "url" {
-			c.say("🔗 لینک خصوصی اشتراک تو\n\nکافیه روی لینک زیر بزنی تا کپی بشه و توی برنامه v2rayTun واردش کنی:\n\n"+url+"\n\n🔒 یادت باشه این لینک کاملاً شخصیه.", btn("🔙 بازگشت به اشتراک", "sub:"+key))
+			c.sayRows("🔗 لینک خصوصی اشتراک تو\n\nکافیه روی لینک زیر بزنی تا کپی بشه و توی برنامه v2rayTun واردش کنی:\n\n"+url+"\n\n🔒 یادت باشه این لینک کاملاً شخصیه.",
+				[]button{btn("🔙 بازگشت به اشتراک", "sub:"+key), btn("📦 لیست اشتراک‌ها", "subs")},
+				[]button{home},
+			)
 			return
 		}
 		rows = append(rows,
@@ -602,7 +619,10 @@ func (c *chat) subscription(id uuid.UUID, action string) {
 		)
 	}
 	title := map[string]string{"active": "🟢 فعال", "expired": "🔴 منقضی شده", "limited": "🟠 اتمام حجم"}[status]
-	rows = append(rows, []button{btn("🔄 تمدید این اشتراک", "buy:"+key), home})
+	rows = append(rows,
+		[]button{btn("🔄 تمدید این اشتراک", "buy:"+key)},
+		[]button{btn("🔙 بازگشت به اشتراک‌ها", "subs"), home},
+	)
 
 	msg := fmt.Sprintf("📦 %s\n📡 وضعیت: %s\n━━━━━━━━━━━━━━━\n%s\n━━━━━━━━━━━━━━━\n%s\n\n👇 از دکمه‌های زیر می‌تونی لینک اتصال، کد QR یا تمدید رو انجام بدی:", name, title, volSection, timeSection)
 	c.sayRows(msg, rows...)
@@ -644,7 +664,19 @@ func (c *chat) history(page int64) {
 	if len(lines) == 1 {
 		lines = append(lines, "هنوز پرداختی ثبت نشده است.")
 	}
-	c.say(strings.Join(lines, "\n"), append(bs, home)...)
+	var nav []button
+	if page > 0 {
+		nav = append(nav, btn("➡️ صفحه قبل", fmt.Sprint("history:", page-1)))
+	}
+	if len(bs) > 0 {
+		nav = append(nav, bs[0])
+	}
+	var btnRows [][]button
+	if len(nav) > 0 {
+		btnRows = append(btnRows, nav)
+	}
+	btnRows = append(btnRows, []button{home})
+	c.sayRows(strings.Join(lines, "\n"), btnRows...)
 }
 
 func (c *chat) claimTrial() {

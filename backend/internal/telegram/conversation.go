@@ -408,8 +408,9 @@ func (c *chat) route(action string) {
 		}
 		page := min(number(a[1]), 100000)
 		bs := c.list(`SELECT left(name,50),$2::text||translate(rtrim(encode(uuid_send(id),'base64'),'='),'+/','-_') FROM subscriptions WHERE user_id=$1 AND status NOT IN ('disabled','revoked') ORDER BY created_at DESC LIMIT 11 OFFSET $3`, c.uid, prefix, page*10)
-		if len(bs) > 10 {
-			bs = append(bs[:10], btn("⬅️ صفحه بعد", fmt.Sprintf("%s:%d", a[0], page+1)))
+		hasNext := len(bs) > 10
+		if hasNext {
+			bs = bs[:10]
 		}
 		if len(bs) == 0 {
 			c.say("📦 هنوز هیچ اشتراکی برات ثبت نشده!\n\nخیلی راحت می‌تونی همین الان اولین اشتراک پرسرعتت رو تهیه کنی و در چند ثانیه وصل بشی 👇", btn("🟢 خرید اشتراک جدید", "buy"), home)
@@ -419,7 +420,22 @@ func (c *chat) route(action string) {
 		if a[0] == "renew" {
 			title = "🔄 تمدید اشتراک\n\nکدوم اشتراک رو می‌خوای تمدید کنی؟\nوقتی تمدید می‌کنی، زمان و حجم جدید روی همون لینک فعلیت اضافه می‌شه و اصلاً نیازی به تعویض کانفیگ نداری:"
 		}
-		c.say(title, append(bs, home)...)
+		var rows [][]button
+		for _, b := range bs {
+			rows = append(rows, []button{b})
+		}
+		var nav []button
+		if page > 0 {
+			nav = append(nav, btn("➡️ صفحه قبل", fmt.Sprintf("%s:%d", a[0], page-1)))
+		}
+		if hasNext {
+			nav = append(nav, btn("⬅️ صفحه بعد", fmt.Sprintf("%s:%d", a[0], page+1)))
+		}
+		if len(nav) > 0 {
+			rows = append(rows, nav)
+		}
+		rows = append(rows, []button{home})
+		c.sayRows(title, rows...)
 	case "sub", "qr", "url":
 		c.subscription(parse(a[1]), a[0])
 	case "history":
