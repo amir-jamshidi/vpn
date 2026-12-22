@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -21,7 +22,7 @@ func (c *chat) apply(op change) {
 		c.exec("UPDATE bot_runtime SET enabled=$1", enabled)
 		if !enabled {
 			c.exec("UPDATE bot_accounts SET state='' WHERE state<>''")
-			c.exec("UPDATE bot_orders SET cancelled=true WHERE test_confirmed_at IS NULL AND NOT cancelled")
+			c.exec("UPDATE bot_orders SET cancelled=true, status='cancelled' WHERE status='pending' AND test_confirmed_at IS NULL AND NOT cancelled")
 		}
 	case "add", "remove":
 		if c.webActor == uuid.Nil && c.id != c.owner {
@@ -49,12 +50,14 @@ func (c *chat) apply(op change) {
 			c.exec("UPDATE plans SET price=data_limit_bytes/1073741824*$1::bigint,updated_at=now() WHERE bot_visible", n)
 		}
 		c.exec("UPDATE system_settings SET value=to_jsonb($1::bigint),updated_at=now() WHERE key=$2", n, key)
-	case "refs", "custom":
-		key := "bot_referrals"
-		if op.Kind == "custom" {
-			key = "bot_custom"
-		}
-		c.exec("UPDATE system_settings SET value=to_jsonb($1::boolean),updated_at=now() WHERE key=$2", enabled, key)
+	case "refs", "custom", "admin_alerts", "expiry_alerts":
+		key := map[string]string{
+			"refs":          "bot_referrals",
+			"custom":        "bot_custom",
+			"admin_alerts":  "bot_admin_alerts",
+			"expiry_alerts": "bot_expiry_alerts",
+		}[op.Kind]
+		c.exec("INSERT INTO system_settings(key,value,updated_at) VALUES($2,to_jsonb($1::boolean),now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()", enabled, key)
 	case "support":
 		name := strings.TrimPrefix(op.Value, "@")
 		if !username.MatchString(name) {
@@ -144,13 +147,98 @@ func (c *chat) apply(op change) {
 		}
 		c.exec(`UPDATE subscriptions SET
  data_limit_bytes=CASE WHEN data_limit_bytes=0 THEN 0 ELSE data_limit_bytes+$1 END,
- expires_at=CASE WHEN expires_at IS NULL OR $2::integer=0 THEN expires_at ELSE greatest(expires_at,now())+$2*interval '1 day' END,updated_at=now() WHERE id=$3`, g*gb, d, sid)
+ expires_at=CASE WHEN expires_at IS NULL OR $2::integer=0 THEN expires_at ELSE greatest(expires_at,now())+$2*interval '1 day' END,
+ warned_traffic_at=CASE WHEN $1>0 THEN NULL ELSE warned_traffic_at END,
+ warned_expiry_at=CASE WHEN $2>0 THEN NULL ELSE warned_expiry_at END,
+ updated_at=now() WHERE id=$3`, g*gb, d, sid)
 		c.exec(`UPDATE subscriptions SET status='active' WHERE id=$1 AND (expires_at IS NULL OR expires_at>now()) AND (data_limit_bytes=0 OR billed_used_bytes<data_limit_bytes)`, sid)
 		c.exec("INSERT INTO bot_rewards(recipient,gb,days) VALUES($1,$2,$3)", user, g, d)
 		c.queue(id, delivery{Text: "🎁 هدیه برای " + name + "\n" + label(d, g)})
 		if status != "active" {
 			c.resync(sid)
 		}
+	case "approve":
+		if id <= 0 {
+			c.invalid()
+			return
+		}
+		var st string
+		if !c.one("SELECT status FROM bot_orders WHERE id=$1 FOR UPDATE", id)(&st) || (st != "submitted" && st != "pending") {
+			c.invalid()
+			return
+		}
+		var revTG *int64
+		var revWeb *uuid.UUID
+		if c.webActor != uuid.Nil {
+			w := c.webActor
+			revWeb = &w
+		} else {
+			t := c.id
+			revTG = &t
+		}
+		if _, ok := c.fulfillOrder(id, "card", revTG, revWeb); !ok {
+			return
+		}
+	case "reject":
+		if id <= 0 {
+			c.invalid()
+			return
+		}
+		var st string
+		var buyerTG int64
+		if !c.one("SELECT o.status, u.telegram_id FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.id=$1 FOR UPDATE OF o", id)(&st, &buyerTG) || (st != "submitted" && st != "pending") {
+			c.invalid()
+			return
+		}
+		reason := strings.TrimSpace(op.Value)
+		if reason == "" {
+			reason = "پرداخت تأیید نشد"
+		}
+		var revTG *int64
+		var revWeb *uuid.UUID
+		if c.webActor != uuid.Nil {
+			w := c.webActor
+			revWeb = &w
+		} else {
+			t := c.id
+			revTG = &t
+		}
+		c.exec("UPDATE bot_orders SET status='rejected', reject_reason=$1, reviewed_at=now(), reviewed_by_tg=$2, reviewed_by_web=$3 WHERE id=$4", reason, revTG, revWeb, id)
+		if buyerTG > 0 {
+			c.queue(buyerTG, delivery{
+				Text:    fmt.Sprintf("❌ سفارش #%s رد شد.\nدلیل: %s\n\nدر صورت نیاز با پشتیبانی در تماس باشید یا دوباره ثبت سفارش کنید.", fa(id), reason),
+				Buttons: []button{btn("🛒 ثبت سفارش جدید", "buy"), home},
+			})
+		}
+	case "wallet":
+		delta, err := strconv.ParseInt(digits(strings.TrimSpace(op.Value)), 10, 64)
+		if err != nil || delta == 0 || delta > 1000000000 || delta < -1000000000 || id <= 0 {
+			c.invalid()
+			return
+		}
+		var userID uuid.UUID
+		var newBal int64
+		if !c.one(`UPDATE users SET wallet_balance=greatest(0, wallet_balance+$1), updated_at=now() WHERE telegram_id=$2 RETURNING id, wallet_balance`, delta, id)(&userID, &newBal) {
+			c.invalid()
+			return
+		}
+		typ := "deposit"
+		note := "شارژ کیف پول توسط مدیر"
+		if delta < 0 {
+			typ = "admin_adjustment"
+			note = "کسر از کیف پول توسط مدیر"
+		}
+		c.exec(`INSERT INTO transactions(user_id,type,amount,balance_after,reference_id,note) VALUES($1,$2,$3,$4,'admin:wallet',$5)`, userID, typ, delta, newBal, note)
+		if delta > 0 {
+			c.queue(id, delivery{Text: fmt.Sprintf("💰 کیف پول شما به مبلغ %s شارژ شد.\nموجودی فعلی: %s", money(delta), money(newBal)), Buttons: []button{btn("🛒 خرید اشتراک", "buy"), home}})
+		} else {
+			c.queue(id, delivery{Text: fmt.Sprintf("💰 مبلغ %s از کیف پول شما کسر شد.\nموجودی فعلی: %s", money(-delta), money(newBal)), Buttons: []button{home}})
+		}
+	case "retry_messages":
+		c.exec("UPDATE bot_messages SET failed=false, attempts=0, due=now() WHERE failed AND payload <> '{}'::jsonb")
+		c.exec("DELETE FROM bot_messages WHERE failed AND payload = '{}'::jsonb")
+	case "clear_failed":
+		c.exec("DELETE FROM bot_messages WHERE failed")
 	case "dm", "broadcast":
 		if op.Kind == "dm" && id == 0 {
 			c.invalid()

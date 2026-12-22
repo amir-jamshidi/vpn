@@ -76,6 +76,8 @@ type chat struct {
 	admin             bool
 	webActor          uuid.UUID
 	state, input      string
+	photoFileID       string
+	wallet            int64
 	rate, reward      int64
 	discount          int64
 	version           int64
@@ -173,13 +175,13 @@ func (b *bot) process(ctx context.Context, u update) error {
 		if !c.admin {
 			c.one("SELECT EXISTS(SELECT FROM bot_admins WHERE telegram_id=$1)", c.id)(&c.admin)
 		}
-		if !c.admin && !b.testers[c.id] {
+		if b.isTestMode() && !c.admin && !b.testers[c.id] {
 			c.say("ربات در مرحلهٔ آزمایشی است. شناسه شما: " + fmt.Sprint(c.id))
 			return c.err
 		}
 		var banned bool
 		c.one(`INSERT INTO users(telegram_id,telegram_username,display_name) VALUES($1,$2,$3)
- ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=excluded.telegram_username RETURNING id,is_banned`, p.ID, p.Username, p.Name)(&c.uid, &banned)
+ ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=excluded.telegram_username, display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE users.display_name END RETURNING id,is_banned,wallet_balance`, p.ID, p.Username, p.Name)(&c.uid, &banned, &c.wallet)
 		if banned {
 			c.say("حساب شما غیرفعال است.")
 			return c.err
@@ -194,6 +196,12 @@ func (b *bot) process(ctx context.Context, u update) error {
 		}
 		inviter := uuid.Nil
 		c.input = strings.TrimSpace(m.Text)
+		if c.input == "" && m.Caption != "" {
+			c.input = strings.TrimSpace(m.Caption)
+		}
+		if len(m.Photo) > 0 {
+			c.photoFileID = m.Photo[len(m.Photo)-1].FileID
+		}
 		if action == "" && c.referrals && strings.HasPrefix(c.input, "/start ref_") {
 			inviter = parse(strings.TrimPrefix(c.input, "/start ref_"))
 		}
@@ -262,9 +270,15 @@ func (c *chat) route(action string) {
 		c.quote(uuid.Nil, parse(a[2]), number(a[1]), n)
 	case "pay":
 		c.confirm(number(a[1]))
+	case "wpay":
+		c.walletPay(number(a[1]))
+	case "receipt":
+		c.askReceipt(number(a[1]))
+	case "submit":
+		c.submitReceipt(number(a[1]))
 	case "cancel":
-		c.exec("UPDATE bot_orders SET cancelled=true WHERE id=$1 AND buyer=$2 AND test_confirmed_at IS NULL", number(a[1]), c.uid)
-		c.say("به منوی خرید برگشتید.", btn("خرید اشتراک", "buy"), home)
+		c.exec("UPDATE bot_orders SET cancelled=true, status='cancelled' WHERE id=$1 AND buyer=$2 AND status='pending' AND test_confirmed_at IS NULL", number(a[1]), c.uid)
+		c.say("سفارش لغو شد. به منوی خرید برگشتید.", btn("خرید اشتراک", "buy"), home)
 	case "subs", "renew":
 		prefix := "sub:"
 		if a[0] == "renew" {
@@ -287,7 +301,7 @@ func (c *chat) route(action string) {
 	case "gifts":
 		var pending, earned int64
 		c.one("SELECT pending_gb,(SELECT coalesce(sum(gb),0) FROM bot_rewards WHERE recipient=$1) FROM bot_accounts WHERE user_id=$1", c.uid)(&pending, &earned)
-		c.say(fa(fmt.Sprintf("🎁 مجموع هدایا: %d گیگابایت\nدر انتظار فعال‌سازی: %d گیگابایت\nتخفیف سفارش بعدی: %d٪", earned, pending, c.discount)), home)
+		c.say(fmt.Sprintf("💰 موجودی کیف پول: %s\n🎁 مجموع هدایا: %s گیگابایت\nدر انتظار فعال‌سازی: %s گیگابایت\nتخفیف سفارش بعدی: %s٪", money(c.wallet), fa(earned), fa(pending), fa(c.discount)), home)
 	case "invite":
 		if !c.referrals {
 			c.invalid()
@@ -300,7 +314,7 @@ func (c *chat) route(action string) {
 	case "help":
 		c.say("لینک اشتراک را از «اشتراک‌های من» کپی و در برنامه v2rayTun وارد کنید یا کد QR را اسکن کنید. لینک و کد خود را محرمانه نگه دارید.", home)
 	default:
-		bs := []button{btn("🛒 خرید اشتراک", "buy"), btn("📦 اشتراک‌های من", "subs"), btn("🔄 تمدید اشتراک", "renew"), btn("💳 سوابق پرداخت", "history"), btn("🎟 هدایا و تخفیف‌ها", "gifts"), btn("📖 راهنمای اتصال", "help")}
+		bs := []button{btn("🛒 خرید اشتراک", "buy"), btn("📦 اشتراک‌های من", "subs"), btn("🔄 تمدید اشتراک", "renew"), btn("💳 سوابق پرداخت", "history"), btn("💰 کیف پول و تخفیف‌ها", "gifts"), btn("📖 راهنمای اتصال", "help")}
 		if c.referrals {
 			bs = append(bs, btn("🎁 دعوت دوستان", "invite"))
 		}
@@ -310,6 +324,13 @@ func (c *chat) route(action string) {
 		if c.admin {
 			bs = append(bs, adminHome)
 		}
-		c.say("به اطلس خوش آمدید 👋\nنسخه آزمایشی • پول واقعی واریز نکنید.\nشناسه شما: "+fmt.Sprint(c.id), bs...)
+		welcome := "به اطلس خوش آمدید 👋\n"
+		if c.isTestMode() {
+			welcome += "نسخه آزمایشی • پول واقعی واریز نکنید.\n"
+		} else if c.wallet > 0 {
+			welcome += "موجودی کیف پول: " + money(c.wallet) + "\n"
+		}
+		welcome += "شناسه شما: " + fmt.Sprint(c.id)
+		c.say(welcome, bs...)
 	}
 }

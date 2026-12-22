@@ -26,20 +26,33 @@ import (
 )
 
 type bot struct {
-	vpn                         *services.VPNService
-	endpoint, username, support string
-	owner                       int64
-	testers                     map[int64]bool
+	vpn                               *services.VPNService
+	endpoint, username, support, mode string
+	owner                             int64
+	testers                           map[int64]bool
 }
+
+func (b *bot) isTestMode() bool {
+	if b == nil {
+		return false
+	}
+	return b.mode == "test" || (b.mode == "" && len(b.testers) > 0)
+}
+
 type person struct {
 	ID       int64
 	Username string
 	Name     string `json:"first_name"`
 }
+type photoSize struct {
+	FileID string `json:"file_id"`
+}
 type message struct {
-	From person
-	Text string
-	Chat struct {
+	From    person
+	Text    string
+	Caption string
+	Photo   []photoSize
+	Chat    struct {
 		ID   int64
 		Type string
 	}
@@ -59,17 +72,30 @@ type button struct {
 	URL  string `json:"url,omitempty"`
 }
 type delivery struct {
-	Text, QR string
-	Buttons  []button
+	Text        string   `json:"Text,omitempty"`
+	QR          string   `json:"QR,omitempty"`
+	PhotoFileID string   `json:"PhotoFileID,omitempty"`
+	Caption     string   `json:"Caption,omitempty"`
+	Buttons     []button `json:"Buttons,omitempty"`
 }
 
 func Run(ctx context.Context) error {
 	token := os.Getenv("TELEGRAM_BOT_TOKEN")
 	owner, _ := strconv.ParseInt(os.Getenv("TELEGRAM_OWNER_ID"), 10, 64)
-	if owner <= 0 || token == "" || os.Getenv("TELEGRAM_PAYMENT_MODE") != "test" {
-		return errors.New("set owner ID, bot token and test payment mode")
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("TELEGRAM_PAYMENT_MODE")))
+	if mode == "" {
+		mode = "card"
 	}
-	b := &bot{owner: owner, endpoint: "https://api.telegram.org/bot" + token + "/", testers: map[int64]bool{owner: true}, support: strings.TrimPrefix(os.Getenv("TELEGRAM_SUPPORT_USERNAME"), "@")}
+	if owner <= 0 || token == "" || (mode != "card" && mode != "test") {
+		return errors.New("set TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN and valid TELEGRAM_PAYMENT_MODE (card or test)")
+	}
+	b := &bot{
+		owner:    owner,
+		mode:     mode,
+		endpoint: "https://api.telegram.org/bot" + token + "/",
+		testers:  map[int64]bool{owner: true},
+		support:  strings.TrimPrefix(os.Getenv("TELEGRAM_SUPPORT_USERNAME"), "@"),
+	}
 	for _, s := range strings.Split(os.Getenv("TELEGRAM_TEST_USER_IDS"), ",") {
 		if strings.TrimSpace(s) == "" {
 			continue
@@ -111,7 +137,7 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	b.username = me.Username
-	if _, err = lock.Exec(ctx, "UPDATE bot_runtime SET owner_id=$1,username=$2,support=$3", owner, me.Username, b.support); err != nil {
+	if _, err = lock.Exec(ctx, "UPDATE bot_runtime SET owner_id=$1,username=$2,support=$3,payment_mode=$4", owner, me.Username, b.support, b.mode); err != nil {
 		return err
 	}
 	go b.deliver(ctx)
@@ -219,6 +245,16 @@ func (b *bot) deliver(ctx context.Context) {
 		var code, retry int
 		if d.QR != "" {
 			code, retry, err = b.call(ctx, "sendPhoto", map[string]string{"chat_id": fmt.Sprint(chat), "qr": d.QR}, nil)
+		} else if d.PhotoFileID != "" {
+			body := map[string]any{"chat_id": chat, "photo": d.PhotoFileID, "caption": d.Caption}
+			if len(d.Buttons) > 0 {
+				rows := [][]button{}
+				for _, btn := range d.Buttons {
+					rows = append(rows, []button{btn})
+				}
+				body["reply_markup"] = map[string]any{"inline_keyboard": rows}
+			}
+			code, retry, err = b.call(ctx, "sendPhoto", body, nil)
 		} else {
 			body := map[string]any{"chat_id": chat, "text": d.Text, "link_preview_options": map[string]bool{"is_disabled": true}}
 			if len(d.Buttons) > 0 {
@@ -249,7 +285,12 @@ func (b *bot) deliver(ctx context.Context) {
 
 func (b *bot) sync(ctx context.Context) {
 	pool := b.vpn.DB.Pool
+	lastPrune := time.Time{}
 	for ctx.Err() == nil {
+		if time.Since(lastPrune) > time.Hour {
+			_, _ = pool.Exec(ctx, "DELETE FROM bot_updates WHERE received_at < now() - interval '7 days'")
+			lastPrune = time.Now()
+		}
 		var node, sub uuid.UUID
 		var version int64
 		err := pool.QueryRow(ctx, "SELECT node,subscription,version FROM bot_sync WHERE due<=now() ORDER BY due LIMIT 1").Scan(&node, &sub, &version)

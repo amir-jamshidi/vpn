@@ -574,6 +574,42 @@ func (s *VPNService) CreateAlert(ctx context.Context, severity, eventType string
 	if err != nil {
 		slog.Error("Failed to create alert", "error", err)
 	}
+	// Forward operational alerts to Telegram owner & admins if enabled
+	if severity == "critical" || severity == "warning" || eventType == "node_recovered" || eventType == "kill_switch_off" {
+		s.notifyTelegramAdmins(ctx, severity, message)
+	}
+}
+
+func (s *VPNService) notifyTelegramAdmins(ctx context.Context, severity, message string) {
+	var enabled bool
+	if err := s.DB.Pool.QueryRow(ctx, `
+		SELECT COALESCE((SELECT value::text::boolean FROM system_settings WHERE key='bot_admin_alerts'), true)
+		  AND COALESCE((SELECT enabled FROM bot_runtime), false)
+	`).Scan(&enabled); err != nil || !enabled {
+		return
+	}
+	icon := "ℹ️"
+	switch severity {
+	case "critical":
+		icon = "🚨"
+	case "warning":
+		icon = "⚠️"
+	}
+	payload, err := json.Marshal(map[string]any{
+		"Text": fmt.Sprintf("%s هشدار سیستم\n%s", icon, message),
+	})
+	if err != nil {
+		return
+	}
+	_, _ = s.DB.Pool.Exec(ctx, `
+		INSERT INTO bot_messages(chat, payload)
+		SELECT DISTINCT chat_id, $1::jsonb
+		FROM (
+			SELECT owner_id AS chat_id FROM bot_runtime WHERE owner_id IS NOT NULL AND owner_id > 0
+			UNION
+			SELECT telegram_id AS chat_id FROM bot_admins WHERE telegram_id > 0
+		) recipients
+	`, payload)
 }
 
 // BuildPublicSubInfo builds both the public user panel payload and v2rayTun-compatible configs.

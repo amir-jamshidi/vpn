@@ -46,6 +46,8 @@ func ExtendSubscription(ctx context.Context, db SubscriptionDB, id uuid.UUID, da
 				ELSE data_limit_bytes
 			END,
 			status = CASE WHEN status IN ('expired', 'limited') THEN 'active' ELSE status END,
+			warned_expiry_at = CASE WHEN $1 > 0 THEN NULL ELSE warned_expiry_at END,
+			warned_traffic_at = CASE WHEN $2::bigint > 0 THEN NULL ELSE warned_traffic_at END,
 			updated_at = NOW()
 		WHERE id = $3
 		RETURNING id, xray_uuid, status, data_limit_bytes, expires_at

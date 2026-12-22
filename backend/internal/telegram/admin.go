@@ -23,7 +23,14 @@ func (c *chat) preview(kind, target, value, summary string) {
 func (c *chat) manage(a []string, old string) {
 	switch a[0] {
 	case "admin":
+		var pendingReview int64
+		c.one("SELECT count(*) FROM bot_orders WHERE status='submitted'")(&pendingReview)
+		reviewLabel := "📥 در انتظار تأیید"
+		if pendingReview > 0 {
+			reviewLabel += " (" + fa(pendingReview) + ")"
+		}
 		bs := []button{
+			btn(reviewLabel, "apending"),
 			btn("📊 آمار و سفارش‌ها", "astats"),
 			btn("📦 مدیریت طرح‌ها", "aplans"),
 			btn("💰 قیمت هر گیگابایت: "+money(c.rate), "aask:rate"),
@@ -36,20 +43,48 @@ func (c *chat) manage(a []string, old string) {
 		if c.id == c.owner {
 			bs = append(bs, btn("مدیران", "aadmins"))
 		}
-		c.say("مدیریت ربات آزمایشی", append(bs, home)...)
+		title := "مدیریت ربات اطلس"
+		if c.isTestMode() {
+			title = "مدیریت ربات آزمایشی"
+		}
+		c.say(title, append(bs, home)...)
 	case "astats":
-		var users, active, orders, amount, rewards, failed, pending int64
+		var users, active, orders, amount, rewards, failed, pending, review int64
 		c.one(`SELECT (SELECT count(*) FROM bot_accounts),(SELECT count(*) FROM subscriptions s JOIN bot_accounts b USING(user_id) JOIN users u ON u.id=s.user_id WHERE status='active' AND NOT is_banned),
  count(*),coalesce(sum(amount),0),(SELECT count(*) FROM bot_rewards WHERE friend IS NOT NULL),
- (SELECT count(*) FROM bot_messages WHERE failed),(SELECT count(*) FROM bot_messages WHERE NOT failed)
- FROM bot_orders WHERE test_confirmed_at IS NOT NULL`)(&users, &active, &orders, &amount, &rewards, &failed, &pending)
-		c.say(fa(fmt.Sprintf("کاربر: %d | اشتراک فعال: %d\nپرداخت آزمایشی: %d\nجمع آزمایشی: %s\nدعوت موفق: %d\nپیام در صف: %d | ناموفق: %d", users, active, orders, money(amount), rewards, pending, failed)), btn("سفارش‌های اخیر", "aorders"), adminHome)
-	case "aorders", "ausers", "acards", "aplans", "aadmins":
+ (SELECT count(*) FROM bot_messages WHERE failed),(SELECT count(*) FROM bot_messages WHERE NOT failed),
+ (SELECT count(*) FROM bot_orders WHERE status='submitted')
+ FROM bot_orders WHERE status='approved' OR test_confirmed_at IS NOT NULL`)(&users, &active, &orders, &amount, &rewards, &failed, &pending, &review)
+		c.say(fa(fmt.Sprintf("کاربر: %d | اشتراک فعال: %d\nدر انتظار تأیید: %d\nفروش موفق: %d\nجمع فروش: %s\nدعوت موفق: %d\nپیام در صف: %d | ناموفق: %d", users, active, review, orders, money(amount), rewards, pending, failed)), btn("📥 در انتظار تأیید", "apending"), btn("سفارش‌های اخیر", "aorders"), adminHome)
+	case "apending", "aorders", "ausers", "acards", "aplans", "aadmins":
 		c.directory(a[0], min(number(a[1]), 100000))
+	case "aapprove":
+		oid := number(a[1])
+		if oid <= 0 {
+			c.invalid()
+			return
+		}
+		c.preview("approve", fmt.Sprint(oid), "", "تأیید پرداخت و فعال‌سازی اشتراک برای سفارش #"+fa(oid))
+	case "areject":
+		oid := number(a[1])
+		if oid <= 0 {
+			c.invalid()
+			return
+		}
+		c.ask("ain:reject:"+fmt.Sprint(oid), "دلیل رد سفارش #"+fa(oid)+" را وارد کنید (مثلاً: واریزی یافت نشد):", adminHome)
 	case "aorder":
-		var detail string
-		if c.one(`SELECT concat('#',o.id,' • ',u.telegram_id, E'\n',o.days,' روز • ',o.gb,' گیگابایت • ',amount,' تومان',E'\n',CASE WHEN test_confirmed_at IS NOT NULL THEN 'تأیید آزمایشی' WHEN cancelled THEN 'لغو شده' WHEN o.created_at<now()-interval '30 minutes' THEN 'منقضی' ELSE 'در انتظار' END) FROM bot_orders o JOIN users u ON u.id=buyer WHERE o.id=$1`, number(a[1]))(&detail) {
-			c.say(fa(detail), adminHome)
+		var detail, st string
+		oid := number(a[1])
+		if c.one(`SELECT concat('#',o.id,' • ',u.telegram_id,' (',u.display_name,')', E'\n',o.days,' روز • ',o.gb,' گیگابایت • ',amount,' تومان',
+ CASE WHEN o.receipt_text<>'' THEN E'\nرسید: '||o.receipt_text ELSE '' END,
+ CASE WHEN o.reject_reason<>'' THEN E'\nدلیل رد: '||o.reject_reason ELSE '' END,
+ E'\nوضعیت: ',CASE WHEN o.status='approved' OR o.test_confirmed_at IS NOT NULL THEN 'تأیید شده' WHEN o.status='submitted' THEN 'در انتظار تأیید' WHEN o.status='rejected' THEN 'رد شده' WHEN o.cancelled OR o.status='cancelled' THEN 'لغو شده' WHEN o.created_at<now()-interval '30 minutes' THEN 'منقضی' ELSE 'در انتظار پرداخت' END),
+ o.status FROM bot_orders o JOIN users u ON u.id=buyer WHERE o.id=$1`, oid)(&detail, &st) {
+			var bs []button
+			if st == "submitted" || st == "pending" {
+				bs = append(bs, btn("✅ تأیید و فعال‌سازی", fmt.Sprint("aapprove:", oid)), btn("❌ رد سفارش", fmt.Sprint("areject:", oid)))
+			}
+			c.say(fa(detail), append(bs, adminHome)...)
 		} else {
 			c.invalid()
 		}
@@ -111,6 +146,8 @@ func (c *chat) manage(a []string, old string) {
 			"broadcast": "متن پیام برای همه کاربران را وارد کنید.",
 			"support":   "نام کاربری عمومی پشتیبانی را وارد کنید.",
 			"add":       "شناسه عددی مدیر جدید را وارد کنید.",
+			"wallet":    "مبلغ تغییر کیف پول به تومان را وارد کنید (مثلاً 500000 برای شارژ یا -100000 برای کسر).",
+			"reject":    "دلیل رد سفارش را وارد کنید.",
 		}
 		if prompts[a[1]] == "" {
 			c.invalid()
@@ -183,8 +220,11 @@ func (c *chat) directory(kind string, page int64) {
 		title = "برای حذف مدیر انتخاب کنید."
 		q = "SELECT telegram_id::text,'achange:remove:'||telegram_id FROM bot_admins ORDER BY telegram_id"
 		head = []button{btn("افزودن مدیر", "aask:add")}
+	case "apending":
+		title = "سفارش‌های در انتظار تأیید"
+		q = "SELECT concat('⏳ #',o.id,' • ',u.display_name,' • ',o.amount,' تومان'),'aorder:'||o.id FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.status='submitted' ORDER BY o.id DESC"
 	case "aorders":
-		title = "سفارش‌های آزمایشی"
+		title = "سفارش‌ها"
 		q = "SELECT concat('#',id,' • ',amount,' تومان'),'aorder:'||id FROM bot_orders ORDER BY id DESC"
 	}
 	items := c.list(q+" LIMIT 16 OFFSET $1", page*15)
@@ -194,11 +234,11 @@ func (c *chat) directory(kind string, page int64) {
 	c.say(title, append(append(head, items...), adminHome)...)
 }
 func (c *chat) user(s string) {
-	var id int64
+	var id, wallet int64
 	var ban bool
 	var name string
 	var user uuid.UUID
-	if !c.one(`SELECT u.id,telegram_id,is_banned,display_name FROM users u JOIN bot_accounts ON user_id=id WHERE telegram_id=$1 OR ($1=0 AND lower(telegram_username)=lower($2) AND $2<>'') ORDER BY started_at DESC LIMIT 1`, number(s), strings.TrimPrefix(s, "@"))(&user, &id, &ban, &name) {
+	if !c.one(`SELECT u.id,telegram_id,is_banned,display_name,wallet_balance FROM users u JOIN bot_accounts ON user_id=id WHERE telegram_id=$1 OR ($1=0 AND lower(telegram_username)=lower($2) AND $2<>'') ORDER BY started_at DESC LIMIT 1`, number(s), strings.TrimPrefix(s, "@"))(&user, &id, &ban, &name, &wallet) {
 		c.invalid()
 		return
 	}
@@ -209,5 +249,5 @@ func (c *chat) user(s string) {
 	} else {
 		bs = append(bs, btn("مسدود کردن", "achange:ban:"+key))
 	}
-	c.say(name+" • "+key, append(bs, btn("ارسال پیام", "aask:dm:"+key), btn("تخفیف سفارش بعدی", "aask:discount:"+key), adminHome)...)
+	c.say(name+" • "+key+"\nکیف پول: "+money(wallet), append(bs, btn("💰 تغییر کیف پول", "aask:wallet:"+key), btn("ارسال پیام", "aask:dm:"+key), btn("تخفیف سفارش بعدی", "aask:discount:"+key), adminHome)...)
 }

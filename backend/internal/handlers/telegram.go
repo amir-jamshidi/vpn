@@ -40,8 +40,12 @@ func (h *Handler) TelegramConsole(w http.ResponseWriter, r *http.Request) {
 		data = map[string]any{"ok": true}
 	} else {
 		q := r.URL.Query()
-		page, _ := strconv.Atoi(q.Get("page"))
-		data, err = telegram.Console(ctx, tx, q.Get("section"), q.Get("search"), page)
+		if q.Get("section") == "report" {
+			data, err = telegram.Report(ctx, tx, q.Get("from"), q.Get("to"))
+		} else {
+			page, _ := strconv.Atoi(q.Get("page"))
+			data, err = telegram.Console(ctx, tx, q.Get("section"), q.Get("search"), page)
+		}
 	}
 	if errors.Is(err, telegram.ErrInvalid) {
 		writeError(w, 400, "مقادیر یا وضعیت فعلی را بررسی کنید")
