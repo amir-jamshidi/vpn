@@ -134,7 +134,7 @@ func (c *chat) apply(op change) {
 			return
 		}
 		c.exec(`UPDATE bot_accounts SET discount=$1,discount_version=discount_version+1 WHERE user_id=(SELECT id FROM users WHERE telegram_id=$2)`, n, id)
-		c.queue(id, delivery{Text: "🎟 تخفیف سفارش بعدی شما: " + fa(n) + "٪"})
+		c.queue(id, delivery{Text: fmt.Sprintf("🎟 یه هدیه ویژه برای تو!\n\nتخفیف %s٪ روی سفارش بعدی تو فعال شد 🎉\nهر وقت بخوای اشتراک جدید بخری یا تمدید کنی، این تخفیف خودکار روی فاکتورت اعمال می‌شه.", fa(n)), Buttons: []button{btn("🟢 خرید اشتراک", "buy"), home}})
 	case "gb", "days":
 		if n < 1 || n > 300 || op.Kind == "days" && n > 90 {
 			c.invalid()
@@ -161,7 +161,7 @@ func (c *chat) apply(op change) {
  updated_at=now() WHERE id=$3`, g*gb, d, sid)
 		c.exec(`UPDATE subscriptions SET status='active' WHERE id=$1 AND (expires_at IS NULL OR expires_at>now()) AND (data_limit_bytes=0 OR billed_used_bytes<data_limit_bytes)`, sid)
 		c.exec("INSERT INTO bot_rewards(recipient,gb,days) VALUES($1,$2,$3)", user, g, d)
-		c.queue(id, delivery{Text: "🎁 هدیه برای " + name + "\n" + label(d, g)})
+		c.queue(id, delivery{Text: fmt.Sprintf("🎁 هدیه مدیریت برای اشتراک «%s»!\n\n✨ مقدار هدیه: %s\nهمین الان روی اشتراکت اعمال شد، نوش جونت 🚀", name, label(d, g)), Buttons: []button{btn("🔵 اشتراک‌های من", "subs"), home}})
 		if status != "active" {
 			c.resync(sid)
 		}
@@ -214,8 +214,8 @@ func (c *chat) apply(op change) {
 		c.exec("UPDATE bot_orders SET status='rejected', reject_reason=$1, reviewed_at=now(), reviewed_by_tg=$2, reviewed_by_web=$3 WHERE id=$4", reason, revTG, revWeb, id)
 		if buyerTG > 0 {
 			c.queue(buyerTG, delivery{
-				Text:    fmt.Sprintf("❌ سفارش #%s رد شد.\nدلیل: %s\n\nدر صورت نیاز با پشتیبانی در تماس باشید یا دوباره ثبت سفارش کنید.", fa(id), reason),
-				Buttons: []button{btn("🛒 ثبت سفارش جدید", "buy"), home},
+				Text:    fmt.Sprintf("❌ متأسفانه سفارش #%s تأیید نشد.\n\n📌 دلیل: %s\n\nاگه فکر می‌کنی اشتباهی شده، خیلی راحت به پشتیبانی پیام بده تا سریع برات بررسی کنیم، یا دوباره ثبت سفارش کن.", fa(id), reason),
+				Buttons: []button{btn("🟢 ثبت سفارش جدید", "buy"), home},
 			})
 		}
 	case "wallet":
@@ -238,9 +238,9 @@ func (c *chat) apply(op change) {
 		}
 		c.exec(`INSERT INTO transactions(user_id,type,amount,balance_after,reference_id,note) VALUES($1,$2,$3,$4,'admin:wallet',$5)`, userID, typ, delta, newBal, note)
 		if delta > 0 {
-			c.queue(id, delivery{Text: fmt.Sprintf("💰 کیف پول شما به مبلغ %s شارژ شد.\nموجودی فعلی: %s", money(delta), money(newBal)), Buttons: []button{btn("🛒 خرید اشتراک", "buy"), home}})
+			c.queue(id, delivery{Text: fmt.Sprintf("💰 کیف پولت شارژ شد!\n\n➕ مبلغ شارژ: %s\n💳 موجودی فعلی تو: %s\n\nالان می‌تونی بدون کارت‌به‌کارت و به صورت آنی از کیف پولت اشتراک بگیری 🚀", money(delta), money(newBal)), Buttons: []button{btn("🟢 خرید اشتراک", "buy"), home}})
 		} else {
-			c.queue(id, delivery{Text: fmt.Sprintf("💰 مبلغ %s از کیف پول شما کسر شد.\nموجودی فعلی: %s", money(-delta), money(newBal)), Buttons: []button{home}})
+			c.queue(id, delivery{Text: fmt.Sprintf("💰 تغییر موجودی کیف پول\n\n➖ مبلغ کسرشده: %s\n💳 موجودی فعلی تو: %s", money(-delta), money(newBal)), Buttons: []button{home}})
 		}
 	case "retry_messages":
 		c.exec("UPDATE bot_messages SET failed=false, attempts=0, due=now() WHERE failed AND payload <> '{}'::jsonb")

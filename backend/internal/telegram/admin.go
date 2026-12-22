@@ -29,21 +29,18 @@ func (c *chat) manage(a []string, old string) {
 		if pendingReview > 0 {
 			reviewLabel += " (" + fa(pendingReview) + ")"
 		}
-		bs := []button{
-			btn(reviewLabel, "apending"),
-			btn("📊 آمار و سفارش‌ها", "astats"),
-			btn("📦 مدیریت طرح‌ها", "aplans"),
-			btn("💰 قیمت هر گیگابایت: "+money(c.rate), "aask:rate"),
-			btn("💳 کارت‌ها", "acards"),
-			btn("👥 کاربران و هدایا", "ausers"),
-			btn("🎁 دعوت دوستان", "arefs"),
-			btn("📢 پیام همگانی", "aask:broadcast"),
-			btn("💬 پشتیبانی", "aask:support"),
+		rows := [][]button{
+			{btn(reviewLabel, "apending"), btn("📊 آمار و سفارش‌ها", "astats")},
+			{btn("📦 مدیریت طرح‌ها", "aplans"), btn("💳 کارت‌های بانکی", "acards")},
+			{btn("💰 قیمت هر گیگ: "+money(c.rate), "aask:rate"), btn("👥 کاربران و هدایا", "ausers")},
+			{btn("🎁 دعوت دوستان", "arefs"), btn("📢 پیام همگانی", "aask:broadcast")},
+			{btn("💬 پشتیبانی", "aask:support")},
 		}
 		if c.id == c.owner {
-			bs = append(bs, btn("مدیران", "aadmins"))
+			rows[len(rows)-1] = append(rows[len(rows)-1], btn("🛡 مدیران", "aadmins"))
 		}
-		c.say("مدیریت ربات اطلس", append(bs, home)...)
+		rows = append(rows, []button{home})
+		c.sayRows("👑 پنل مدیریت ربات اطلس\n\nاز این بخش می‌تونی رسیدهای واریزی رو تأیید یا رد کنی، کارت‌ها و طرح‌ها رو مدیریت کنی و به کاربران هدیه یا پیام بفرستی:", rows...)
 	case "astats":
 		var users, active, orders, amount, rewards, failed, pending, review int64
 		c.one(`SELECT (SELECT count(*) FROM bot_accounts),(SELECT count(*) FROM subscriptions s JOIN bot_accounts b USING(user_id) JOIN users u ON u.id=s.user_id WHERE status='active' AND NOT is_banned),
@@ -51,7 +48,7 @@ func (c *chat) manage(a []string, old string) {
  (SELECT count(*) FROM bot_messages WHERE failed),(SELECT count(*) FROM bot_messages WHERE NOT failed),
  (SELECT count(*) FROM bot_orders WHERE status='submitted')
  FROM bot_orders WHERE status='approved' OR test_confirmed_at IS NOT NULL`)(&users, &active, &orders, &amount, &rewards, &failed, &pending, &review)
-		c.say(fa(fmt.Sprintf("کاربر: %d | اشتراک فعال: %d\nدر انتظار تأیید: %d\nفروش موفق: %d\nجمع فروش: %s\nدعوت موفق: %d\nپیام در صف: %d | ناموفق: %d", users, active, review, orders, money(amount), rewards, pending, failed)), btn("📥 در انتظار تأیید", "apending"), btn("سفارش‌های اخیر", "aorders"), adminHome)
+		c.say(fa(fmt.Sprintf("📊 آمار کلی ربات اطلس\n\n👥 تعداد کاربران: %d نفر\n🟢 اشتراک‌های فعال: %d عدد\n⏳ در انتظار تأیید پرداخت: %d سفارش\n✅ کل فروش‌های موفق: %d سفارش\n💰 مجموع فروش کل: %s\n🎁 دعوت‌های موفق: %d مورد\n📨 پیام در صف: %d | ناموفق: %d", users, active, review, orders, money(amount), rewards, pending, failed)), btn("📥 سفارش‌های در انتظار تأیید", "apending"), btn("🧾 آخرین سفارش‌ها", "aorders"), adminHome)
 	case "apending", "aorders", "ausers", "acards", "aplans", "aadmins":
 		c.directory(a[0], min(number(a[1]), 100000))
 	case "aapprove":
@@ -245,5 +242,5 @@ func (c *chat) user(s string) {
 	} else {
 		bs = append(bs, btn("مسدود کردن", "achange:ban:"+key))
 	}
-	c.say(name+" • "+key+"\nکیف پول: "+money(wallet), append(bs, btn("💰 تغییر کیف پول", "aask:wallet:"+key), btn("ارسال پیام", "aask:dm:"+key), btn("تخفیف سفارش بعدی", "aask:discount:"+key), adminHome)...)
+	c.say(fmt.Sprintf("👤 %s • %s\n💰 موجودی کیف پول: %s\n\nاز دکمه‌های زیر می‌تونی به اشتراک‌های کاربر هدیه بدی، کیف پولش رو شارژ کنی یا پیام خصوصی بفرستی:", name, key, money(wallet)), append(bs, btn("💰 تغییر کیف پول", "aask:wallet:"+key), btn("✉️ ارسال پیام خصوصی", "aask:dm:"+key), btn("🎟 تخفیف سفارش بعدی", "aask:discount:"+key), adminHome)...)
 }

@@ -40,11 +40,12 @@ type photoSize struct {
 	FileID string `json:"file_id"`
 }
 type message struct {
-	From    person
-	Text    string
-	Caption string
-	Photo   []photoSize
-	Chat    struct {
+	MessageID int64 `json:"message_id"`
+	From      person
+	Text      string
+	Caption   string
+	Photo     []photoSize
+	Chat      struct {
 		ID   int64
 		Type string
 	}
@@ -64,11 +65,14 @@ type button struct {
 	URL  string `json:"url,omitempty"`
 }
 type delivery struct {
-	Text        string   `json:"Text,omitempty"`
-	QR          string   `json:"QR,omitempty"`
-	PhotoFileID string   `json:"PhotoFileID,omitempty"`
-	Caption     string   `json:"Caption,omitempty"`
-	Buttons     []button `json:"Buttons,omitempty"`
+	Text          string     `json:"Text,omitempty"`
+	QR            string     `json:"QR,omitempty"`
+	PhotoFileID   string     `json:"PhotoFileID,omitempty"`
+	Caption       string     `json:"Caption,omitempty"`
+	Buttons       []button   `json:"Buttons,omitempty"`
+	ButtonRows    [][]button `json:"ButtonRows,omitempty"`
+	ReplyKeyboard [][]string `json:"ReplyKeyboard,omitempty"`
+	EditMessageID int64      `json:"EditMessageID,omitempty"`
 }
 
 func Run(ctx context.Context) error {
@@ -219,26 +223,58 @@ func (b *bot) deliver(ctx context.Context) {
 			continue
 		}
 		var code, retry int
+		inlineRows := d.ButtonRows
+		if len(inlineRows) == 0 && len(d.Buttons) > 0 {
+			for _, btn := range d.Buttons {
+				inlineRows = append(inlineRows, []button{btn})
+			}
+		}
 		if d.QR != "" {
 			code, retry, err = b.call(ctx, "sendPhoto", map[string]string{"chat_id": fmt.Sprint(chat), "qr": d.QR}, nil)
 		} else if d.PhotoFileID != "" {
 			body := map[string]any{"chat_id": chat, "photo": d.PhotoFileID, "caption": d.Caption}
-			if len(d.Buttons) > 0 {
-				rows := [][]button{}
-				for _, btn := range d.Buttons {
-					rows = append(rows, []button{btn})
-				}
-				body["reply_markup"] = map[string]any{"inline_keyboard": rows}
+			if len(inlineRows) > 0 {
+				body["reply_markup"] = map[string]any{"inline_keyboard": inlineRows}
 			}
 			code, retry, err = b.call(ctx, "sendPhoto", body, nil)
+		} else if d.EditMessageID > 0 && len(d.ReplyKeyboard) == 0 {
+			editBody := map[string]any{
+				"chat_id":              chat,
+				"message_id":           d.EditMessageID,
+				"text":                 d.Text,
+				"link_preview_options": map[string]bool{"is_disabled": true},
+			}
+			if len(inlineRows) > 0 {
+				editBody["reply_markup"] = map[string]any{"inline_keyboard": inlineRows}
+			}
+			code, retry, err = b.call(ctx, "editMessageText", editBody, nil)
+			if err != nil && code == 400 {
+				// Fallback to sendMessage if message cannot be edited (e.g. photo message or old message)
+				sendBody := map[string]any{"chat_id": chat, "text": d.Text, "link_preview_options": map[string]bool{"is_disabled": true}}
+				if len(inlineRows) > 0 {
+					sendBody["reply_markup"] = map[string]any{"inline_keyboard": inlineRows}
+				}
+				code, retry, err = b.call(ctx, "sendMessage", sendBody, nil)
+			}
 		} else {
 			body := map[string]any{"chat_id": chat, "text": d.Text, "link_preview_options": map[string]bool{"is_disabled": true}}
-			if len(d.Buttons) > 0 {
-				rows := [][]button{}
-				for _, btn := range d.Buttons {
-					rows = append(rows, []button{btn})
+			if len(d.ReplyKeyboard) > 0 {
+				kb := make([][]map[string]string, 0, len(d.ReplyKeyboard))
+				for _, row := range d.ReplyKeyboard {
+					var r []map[string]string
+					for _, label := range row {
+						r = append(r, map[string]string{"text": label})
+					}
+					kb = append(kb, r)
 				}
-				body["reply_markup"] = map[string]any{"inline_keyboard": rows}
+				body["reply_markup"] = map[string]any{
+					"keyboard":                kb,
+					"resize_keyboard":         true,
+					"is_persistent":           true,
+					"input_field_placeholder": "از دکمه‌های پایین انتخاب کنید...",
+				}
+			} else if len(inlineRows) > 0 {
+				body["reply_markup"] = map[string]any{"inline_keyboard": inlineRows}
 			}
 			code, retry, err = b.call(ctx, "sendMessage", body, nil)
 		}

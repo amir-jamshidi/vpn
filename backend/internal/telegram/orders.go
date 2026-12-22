@@ -15,24 +15,26 @@ func label(days, traffic int64) string {
 	return fa(fmt.Sprintf("%d روز • %d گیگابایت", days, traffic))
 }
 func (c *chat) plans(target string) {
-	title := "خرید اشتراک"
+	title := "🟢 خرید اشتراک جدید"
+	desc := "مدت زمان اشتراکت رو انتخاب کن تا پلن‌های پیشنهادی رو ببینی. هر پلن روی همه سرورهای فعال قابل استفاده‌ست و می‌تونی تا ۲ دستگاه همزمان وصل بشی."
 	if target != "" {
 		var name string
 		if !c.one("SELECT name FROM subscriptions WHERE id=$1 AND user_id=$2 AND status IN ('active','limited','expired')", parse(target), c.uid)(&name) {
 			c.invalid()
 			return
 		}
-		title = "تمدید " + name
+		title = "🔄 تمدید «" + name + "»"
+		desc = "مدت زمان تمدید رو انتخاب کن؛ حجم و روز جدید دقیقاً روی همین اشتراک اضافه می‌شه و لینک اتصالت عوض نمی‌شه."
 	}
-	bs := []button{}
-	for _, d := range []int{30, 60, 90} {
-		bs = append(bs, btn(fa(d/30)+" ماهه", fmt.Sprintf("month:%d:%s", d, target)))
+	rows := [][]button{
+		{btn("📅 ۱ ماهه", "month:30:"+target), btn("📅 ۲ ماهه", "month:60:"+target)},
+		{btn("📅 ۳ ماهه", "month:90:"+target), btn("⭐ طرح‌های ویژه", "month:0:"+target)},
 	}
-	bs = append(bs, btn("طرح‌های ویژه", "month:0:"+target))
 	if c.custom {
-		bs = append(bs, btn("⚙️ اشتراک دلخواه", "custom:"+target))
+		rows = append(rows, []button{btn("⚙️ ساخت اشتراک دلخواه (مدت و حجم آزاد)", "custom:"+target)})
 	}
-	c.say(title+"\nهر گیگابایت "+money(c.rate)+"\nمدت اشتراک را انتخاب کنید.", append(bs, home)...)
+	rows = append(rows, []button{home})
+	c.sayRows(fmt.Sprintf("%s\n\n%s\n\n💵 نرخ پایه هر گیگابایت: %s", title, desc, money(c.rate)), rows...)
 }
 func (c *chat) options(days int64, target string) {
 	rows, err := c.tx.Query(c.ctx, `SELECT id,duration_days,data_limit_bytes/$1::bigint FROM plans WHERE bot_visible AND is_active
@@ -49,12 +51,15 @@ func (c *chat) options(days int64, target string) {
 			rows.Close()
 			return
 		}
-		buttons = append(buttons, btn(label(d, g)+" • "+money(price(c.rate, g, c.discount)), "plan:"+compact(id)+":"+target))
+		buttons = append(buttons, btn("💎 "+label(d, g)+" • "+money(price(c.rate, g, c.discount)), "plan:"+compact(id)+":"+target))
 	}
 	c.err = rows.Err()
-	title := "حجم کل را انتخاب کنید."
+	title := "📊 حجم کل مورد نظرت رو انتخاب کن\n\nحجم نوشته شده برای کل دوره اشتراکه و هر زمان خواستی می‌تونی تمدیدش کنی:"
+	if c.discount > 0 {
+		title += fmt.Sprintf("\n🎟 تخفیف %s٪ تو روی قیمت‌های زیر اعمال شده!", fa(c.discount))
+	}
 	if len(buttons) == 0 {
-		title = "در حال حاضر طرحی موجود نیست."
+		title = "😕 الان طرح فعالی توی این دسته وجود نداره.\nمی‌تونی دسته‌های دیگه یا «اشتراک دلخواه» رو امتحان کنی."
 	}
 	c.say(title, append(buttons, btn("🔙 بازگشت", "buy:"+target), home)...)
 }
@@ -109,10 +114,10 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 	var text string
 	if hasCard {
 		formattedCard := num[0:4] + "-" + num[4:8] + "-" + num[8:12] + "-" + num[12:16]
-		text = fmt.Sprintf("🧾 %s • سفارش #%s\n%s\nتخفیف: %s٪\nمبلغ قابل پرداخت: %s\nاعتبار قیمت: ۳۰ دقیقه\n\n💳 شماره کارت:\n%s\nبه نام: %s\n\nپس از واریز، دکمه «ارسال رسید پرداخت» را بزنید.", title, fa(order), label(days, g), fa(c.discount), money(amount), formattedCard, holder)
+		text = fmt.Sprintf("🧾 پیش‌فاکتور %s • سفارش #%s\n\n📦 پلن انتخابی: %s\n🎟 تخفیف اعمال‌شده: %s٪\n💰 مبلغ قابل پرداخت: %s\n⏳ اعتبار این فاکتور: ۳۰ دقیقه\n\n💳 شماره کارت جهت واریز:\n%s\n👤 به نام: %s\n\n📌 راهنمای پرداخت:\nمبلغ بالا رو به شماره کارت واریز کن، بعد روی دکمه «📤 ارسال رسید پرداخت» بزن و عکس فیش یا کد پیگیری رو بفرست تا بلافاصله بررسی و اشتراکت فعال بشه.", title, fa(order), label(days, g), fa(c.discount), money(amount), formattedCard, holder)
 		bs = append(bs, btn("📤 ارسال رسید پرداخت", fmt.Sprint("receipt:", order)))
 	} else {
-		text = fmt.Sprintf("🧾 %s • سفارش #%s\n%s\nتخفیف: %s٪\nمبلغ قابل پرداخت: %s\nاعتبار قیمت: ۳۰ دقیقه", title, fa(order), label(days, g), fa(c.discount), money(amount))
+		text = fmt.Sprintf("🧾 پیش‌فاکتور %s • سفارش #%s\n\n📦 پلن انتخابی: %s\n🎟 تخفیف اعمال‌شده: %s٪\n💰 مبلغ قابل پرداخت: %s\n⏳ اعتبار این فاکتور: ۳۰ دقیقه\n\nمی‌تونی با موجودی کیف پولت همین الان و به صورت آنی پرداخت کنی 👇", title, fa(order), label(days, g), fa(c.discount), money(amount))
 	}
 	bs = append(bs, btn("❌ لغو سفارش", fmt.Sprint("cancel:", order)), home)
 	c.say(text, bs...)
@@ -121,15 +126,15 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 func (c *chat) askReceipt(id int64) {
 	var valid bool
 	if !c.one(`SELECT status='pending' AND NOT cancelled AND created_at>now()-interval '30 minutes' FROM bot_orders WHERE id=$1 AND buyer=$2`, id, c.uid)(&valid) || !valid {
-		c.say("این سفارش دیگر معتبر نیست. لطفاً دوباره ثبت کنید.", btn("🛒 خرید اشتراک", "buy"), home)
+		c.say("⏳ مهلت این سفارش تموم شده یا قبلاً لغو شده.\nنگران نباش، خیلی سریع می‌تونی دوباره ثبت سفارش کنی 👇", btn("🟢 خرید اشتراک", "buy"), home)
 		return
 	}
-	c.ask(fmt.Sprint("submit:", id), "📤 لطفاً عکس فیش واریزی یا شماره پیگیری / ۴ رقم آخر کارت را در همین گفتگو ارسال کنید.", btn("❌ لغو سفارش", fmt.Sprint("cancel:", id)))
+	c.ask(fmt.Sprint("submit:", id), "📤 ارسال رسید پرداخت\n\nلطفاً عکس فیش واریزی (اسکرین‌شات رسید) یا شماره پیگیری و ۴ رقم آخر کارتت رو همینجا بفرست.\nبه محض ارسال، برای بررسی به تیم ما می‌ره و خیلی زود اشتراکت فعال می‌شه 🙌", btn("❌ لغو سفارش", fmt.Sprint("cancel:", id)))
 }
 
 func (c *chat) submitReceipt(id int64) {
 	if c.photoFileID == "" && c.input == "" {
-		c.ask(fmt.Sprint("submit:", id), "لطفاً عکس رسید یا متن شماره پیگیری را ارسال کنید.", btn("❌ لغو سفارش", fmt.Sprint("cancel:", id)))
+		c.ask(fmt.Sprint("submit:", id), "❗️ چیزی دریافت نشد.\nلطفاً عکس رسید واریزی یا متن شماره پیگیری رو بفرست:", btn("❌ لغو سفارش", fmt.Sprint("cancel:", id)))
 		return
 	}
 	var days, g, amount, discount, version int64
@@ -146,7 +151,7 @@ func (c *chat) submitReceipt(id int64) {
 		return
 	}
 	if !valid || version != c.version || discount != c.discount || (plan == nil && !c.custom) || c.base == "" {
-		c.say("سفارش دیگر معتبر نیست. لطفاً دوباره انتخاب کنید.", btn("🛒 خرید اشتراک", "buy"), home)
+		c.say("⏳ این سفارش دیگه معتبر نیست. لطفاً دوباره ثبت سفارش کن.", btn("🟢 خرید اشتراک", "buy"), home)
 		return
 	}
 	receiptText := c.input
@@ -154,7 +159,7 @@ func (c *chat) submitReceipt(id int64) {
 		receiptText = string([]rune(receiptText)[:500])
 	}
 	c.exec(`UPDATE bot_orders SET status='submitted', receipt_file_id=$1, receipt_text=$2, submitted_at=now() WHERE id=$3`, c.photoFileID, receiptText, id)
-	c.say(fmt.Sprintf("✅ رسید سفارش #%s ثبت شد و برای بررسی به مدیریت ارسال گردید.\nپس از تأیید، اشتراک شما به صورت خودکار فعال و ارسال می‌شود.", fa(id)), home)
+	c.say(fmt.Sprintf("✅ رسید سفارش #%s با موفقیت ثبت شد!\n\nهمکارامون همین الان رسیدت رو بررسی می‌کنن؛ به محض تأیید، اشتراکت به صورت خودکار فعال می‌شه و لینک اتصال + کد QR همینجا برات ارسال می‌شه.\nممنون از صبوری و اعتمادت 🙏💙", fa(id)), home)
 
 	// Notify owner and all bot admins
 	typ := "خرید جدید"
@@ -223,7 +228,7 @@ func (c *chat) walletPay(id int64) {
 	if !ok {
 		return
 	}
-	c.say("✅ پرداخت از کیف پول با موفقیت انجام شد. اشتراک شما فعال است.")
+	c.say("🎉 پرداخت از کیف پول با موفقیت انجام شد و اشتراکت همین الان فعاله!\nاز دکمه‌های زیر لینک اتصال یا کد QR رو بردار:")
 	c.subscription(subID, "sub")
 }
 
@@ -309,9 +314,9 @@ func (c *chat) fulfillOrder(id int64, method string, reviewerTG *int64, reviewer
 	// If approved by admin (Telegram or Web), notify the buyer with their subscription
 	if method == "card" && buyerTG > 0 {
 		key := compact(sub.ID)
-		bs := []button{btn("📦 مشاهده اشتراک و لینک", "sub:"+key), home}
+		bs := []button{btn("📦 مشاهده اشتراک و دریافت لینک", "sub:"+key), home}
 		c.queue(buyerTG, delivery{
-			Text:    fmt.Sprintf("🎉 سفارش #%s تأیید و اشتراک شما فعال شد!\n%s\n\nبرای دریافت لینک اتصال و QR Code روی دکمه زیر بزنید.", fa(id), label(days, g)),
+			Text:    fmt.Sprintf("🎉 خبر خوب! سفارش #%s تأیید شد و اشتراکت الان فعاله 🚀\n\n📦 پلن: %s\n\nروی دکمه زیر بزن تا لینک اتصال، کد QR و پنل اختصاصی خودت رو ببینی و وصل بشی:", fa(id), label(days, g)),
 			Buttons: bs,
 		})
 	}
@@ -361,20 +366,33 @@ func (c *chat) subscription(id uuid.UUID, action string) {
 			status = "limited"
 		}
 	}
-	var bs []button
+	var rows [][]button
 	if status == "active" && c.base != "" {
 		if action == "qr" {
+			c.editMsgID = 0
 			c.queue(c.id, delivery{QR: url})
 			return
 		}
 		if action == "url" {
-			c.say("لینک خصوصی اشتراک شما\n"+url, btn("🔙 بازگشت", "sub:"+key))
+			c.say("🔗 لینک خصوصی اشتراک تو\n\nکافیه روی لینک زیر بزنی تا کپی بشه و توی برنامه v2rayTun واردش کنی:\n\n"+url+"\n\n🔒 یادت باشه این لینک کاملاً شخصیه.", btn("🔙 بازگشت به اشتراک", "sub:"+key))
 			return
 		}
-		bs = append(bs, btn("🔗 دریافت لینک اشتراک", "url:"+key), btn("📲 دریافت کد QR", "qr:"+key), link("👤 پنل اشتراک", c.base+"/u/"+token))
+		rows = append(rows,
+			[]button{btn("🔗 دریافت لینک اشتراک", "url:"+key), btn("📲 دریافت کد QR", "qr:"+key)},
+			[]button{link("👤 ورود به پنل اختصاصی اشتراک", c.base+"/u/"+token)},
+		)
 	}
-	title := map[string]string{"active": "فعال", "expired": "منقضی", "limited": "پایان حجم"}[status]
-	c.say(fmt.Sprintf("%s\nوضعیت: %s\nمصرف: %s از %s گیگابایت\nانقضا: %s", name, title, fa(fmt.Sprintf("%.2f", float64(used)/float64(gb))), total, end), append(bs, btn("🔄 تمدید", "buy:"+key), home)...)
+	title := map[string]string{"active": "🟢 فعال", "expired": "🔴 منقضی شده", "limited": "🟠 اتمام حجم"}[status]
+	rows = append(rows, []button{btn("🔄 تمدید این اشتراک", "buy:"+key), home})
+	remStr := "نامحدود"
+	if limit > 0 {
+		rem := limit - used
+		if rem < 0 {
+			rem = 0
+		}
+		remStr = fa(fmt.Sprintf("%.2f", float64(rem)/float64(gb))) + " گیگابایت"
+	}
+	c.sayRows(fmt.Sprintf("📦 %s\n\n📡 وضعیت: %s\n📊 مصرف‌شده: %s از %s گیگابایت\n🔋 باقی‌مانده: %s\n📅 تاریخ انقضا: %s\n\n👇 از دکمه‌های زیر می‌تونی لینک اتصال، کد QR یا تمدید رو انجام بدی:", name, title, fa(fmt.Sprintf("%.2f", float64(used)/float64(gb))), total, remStr, end), rows...)
 }
 func (c *chat) history(page int64) {
 	rows, err := c.tx.Query(c.ctx, `SELECT id,days,gb,amount,coalesce(reviewed_at,test_confirmed_at,created_at),renewal IS NOT NULL,payment_method FROM bot_orders WHERE buyer=$1 AND (status='approved' OR test_confirmed_at IS NOT NULL) ORDER BY id DESC LIMIT 11 OFFSET $2`, c.uid, page*10)

@@ -63,8 +63,20 @@ func parse(s string) uuid.UUID {
 func btn(text, data string) button { return button{Text: text, Data: data} }
 func link(text, url string) button { return button{Text: text, URL: url} }
 
-var home = btn("🏠 منوی اصلی", "home")
-var adminHome = btn("🔙 مدیریت", "admin")
+var home = btn("🏠 بازگشت به منوی اصلی", "home")
+var adminHome = btn("👑 بازگشت به پنل مدیریت", "admin")
+
+const (
+	kbBuy      = "🟢 خرید اشتراک"
+	kbSubs     = "🔵 اشتراک‌های من"
+	kbRenew    = "🟣 تمدید اشتراک"
+	kbGifts    = "🟡 کیف پول و هدایا"
+	kbInvite   = "🟠 دعوت دوستان"
+	kbHistory  = "💳 سوابق پرداخت"
+	kbHelp     = "📖 راهنمای اتصال"
+	kbSupport  = "💬 پشتیبانی"
+	kbAdmin    = "👑 پنل مدیریت"
+)
 
 type chat struct {
 	*bot
@@ -72,6 +84,7 @@ type chat struct {
 	tx                pgx.Tx
 	err               error
 	id                int64
+	editMsgID         int64
 	uid               uuid.UUID
 	admin             bool
 	webActor          uuid.UUID
@@ -127,8 +140,45 @@ func (c *chat) list(q string, args ...any) []button {
 func (c *chat) queue(id int64, d delivery) {
 	c.exec("INSERT INTO bot_messages(chat,payload) VALUES($1,$2)", id, d)
 }
+func (c *chat) mainKeyboard() [][]string {
+	rows := [][]string{
+		{kbBuy, kbSubs},
+		{kbRenew, kbGifts},
+	}
+	if c.referrals {
+		rows = append(rows, []string{kbInvite, kbHistory})
+	} else {
+		rows = append(rows, []string{kbHistory})
+	}
+	if c.contact != "" {
+		rows = append(rows, []string{kbHelp, kbSupport})
+	} else {
+		rows = append(rows, []string{kbHelp})
+	}
+	if c.admin {
+		rows = append(rows, []string{kbAdmin})
+	}
+	return rows
+}
+func (c *chat) sayMenu(text string) {
+	c.editMsgID = 0
+	c.queue(c.id, delivery{Text: text, ReplyKeyboard: c.mainKeyboard()})
+}
 func (c *chat) say(text string, buttons ...button) {
-	c.queue(c.id, delivery{Text: text, Buttons: buttons})
+	d := delivery{Text: text, Buttons: buttons}
+	if c.editMsgID > 0 {
+		d.EditMessageID = c.editMsgID
+		c.editMsgID = 0
+	}
+	c.queue(c.id, d)
+}
+func (c *chat) sayRows(text string, rows ...[]button) {
+	d := delivery{Text: text, ButtonRows: rows}
+	if c.editMsgID > 0 {
+		d.EditMessageID = c.editMsgID
+		c.editMsgID = 0
+	}
+	c.queue(c.id, d)
 }
 func (c *chat) invalid() {
 	if c.webActor != uuid.Nil {
@@ -137,7 +187,7 @@ func (c *chat) invalid() {
 		}
 		return
 	}
-	c.say("گزینه معتبر نیست یا دیگر در دسترس نیست.", home)
+	c.say("⚠️ این گزینه دیگه معتبر نیست یا منقضی شده.\nلطفاً از منوی پایین یا دکمه زیر دوباره انتخاب کن.", home)
 }
 func (c *chat) ask(state, prompt string, back button) { c.state = state; c.say(prompt, back, home) }
 func (c *chat) resync(subscription uuid.UUID) {
@@ -162,6 +212,9 @@ func (b *bot) process(ctx context.Context, u update) error {
 	}
 	return pgx.BeginFunc(ctx, b.vpn.DB.Pool, func(tx pgx.Tx) error {
 		c := &chat{bot: b, ctx: ctx, tx: tx, id: p.ID, base: base}
+		if u.Callback.ID != "" {
+			c.editMsgID = u.Callback.Message.MessageID
+		}
 		tag, err := tx.Exec(ctx, "INSERT INTO bot_updates(id) VALUES($1) ON CONFLICT DO NOTHING", u.ID)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
@@ -207,13 +260,32 @@ func (b *bot) process(ctx context.Context, u update) error {
 			return c.err
 		}
 		if u.Callback.ID == "" {
-			switch {
-			case c.input == "/admin":
+			switch c.input {
+			case "/admin", kbAdmin:
 				action = "admin"
-			case strings.HasPrefix(c.input, "/") || c.state == "":
-				action = "home"
+			case kbBuy:
+				action = "buy"
+			case kbSubs:
+				action = "subs"
+			case kbRenew:
+				action = "renew"
+			case kbGifts:
+				action = "gifts"
+			case kbInvite:
+				action = "invite"
+			case kbHistory:
+				action = "history"
+			case kbHelp:
+				action = "help"
+			case kbSupport:
+				action = "support"
 			default:
-				action = c.state
+				switch {
+				case strings.HasPrefix(c.input, "/") || c.state == "":
+					action = "home"
+				default:
+					action = c.state
+				}
 			}
 		} else {
 			c.input = ""
@@ -249,18 +321,18 @@ func (c *chat) route(action string) {
 			c.invalid()
 			return
 		}
-		c.ask("days:"+a[1], "مدت اشتراک را از ۱ تا ۹۰ روز وارد کنید.", btn("🔙 بازگشت", "buy:"+a[1]))
+		c.ask("days:"+a[1], "⚙️ ساخت اشتراک دلخواه\n\nاینجا می‌تونی دقیقاً همون مدت و حجمی که نیاز داری رو انتخاب کنی.\n\n📅 قدم اول: تعداد روز اشتراک رو بین ۱ تا ۹۰ روز بنویس و بفرست (مثلاً ۳۰ یا ۴۵):", btn("🔙 بازگشت", "buy:"+a[1]))
 	case "days":
 		n := number(c.input)
 		if n < 1 || n > 90 {
-			c.route("custom:" + a[1])
+			c.ask("days:"+a[1], "❗️ عدد وارد شده معتبر نیست.\nلطفاً یک عدد صحیح بین ۱ تا ۹۰ روز وارد کن (مثلاً ۳۰):", btn("🔙 بازگشت", "buy:"+a[1]))
 			return
 		}
-		c.ask(fmt.Sprintf("traffic:%d:%s", n, a[1]), "حجم کل را از ۱ تا ۳۰۰ گیگابایت وارد کنید.", btn("🔙 بازگشت", "custom:"+a[1]))
+		c.ask(fmt.Sprintf("traffic:%d:%s", n, a[1]), fmt.Sprintf("✅ مدت انتخابی: %s روز\n\n📊 قدم دوم: حالا حجم کل مورد نظرت برای کل این دوره رو بین ۱ تا ۳۰۰ گیگابایت بنویس و بفرست (مثلاً ۵۰ یا ۱۰۰):", fa(n)), btn("🔙 بازگشت", "custom:"+a[1]))
 	case "traffic":
 		n := number(c.input)
 		if n < 1 || n > 300 {
-			c.ask(action, "عدد صحیح از ۱ تا ۳۰۰ وارد کنید.", btn("🔙 بازگشت", "custom:"+a[2]))
+			c.ask(action, "❗️ عدد وارد شده معتبر نیست.\nلطفاً یک عدد صحیح بین ۱ تا ۳۰۰ گیگابایت وارد کن (مثلاً ۵۰):", btn("🔙 بازگشت", "custom:"+a[2]))
 			return
 		}
 		c.quote(uuid.Nil, parse(a[2]), number(a[1]), n)
@@ -272,7 +344,7 @@ func (c *chat) route(action string) {
 		c.submitReceipt(number(a[1]))
 	case "cancel":
 		c.exec("UPDATE bot_orders SET cancelled=true, status='cancelled' WHERE id=$1 AND buyer=$2 AND status='pending'", number(a[1]), c.uid)
-		c.say("سفارش لغو شد. به منوی خرید برگشتید.", btn("خرید اشتراک", "buy"), home)
+		c.say("🗑 سفارشت لغو شد.\nهر وقت خواستی می‌تونی دوباره از بخش خرید اشتراک، پلن دلخواهت رو انتخاب کنی.", btn("🟢 خرید اشتراک", "buy"), home)
 	case "subs", "renew":
 		prefix := "sub:"
 		if a[0] == "renew" {
@@ -281,13 +353,17 @@ func (c *chat) route(action string) {
 		page := min(number(a[1]), 100000)
 		bs := c.list(`SELECT left(name,50),$2::text||translate(rtrim(encode(uuid_send(id),'base64'),'='),'+/','-_') FROM subscriptions WHERE user_id=$1 AND status NOT IN ('disabled','revoked') ORDER BY created_at DESC LIMIT 11 OFFSET $3`, c.uid, prefix, page*10)
 		if len(bs) > 10 {
-			bs = append(bs[:10], btn("صفحه بعد", fmt.Sprintf("%s:%d", a[0], page+1)))
+			bs = append(bs[:10], btn("⬅️ صفحه بعد", fmt.Sprintf("%s:%d", a[0], page+1)))
 		}
 		if len(bs) == 0 {
-			c.say("اشتراکی پیدا نشد.", btn("خرید", "buy"), home)
+			c.say("📦 هنوز هیچ اشتراکی برات ثبت نشده!\n\nخیلی راحت می‌تونی همین الان اولین اشتراک پرسرعتت رو تهیه کنی و در چند ثانیه وصل بشی 👇", btn("🟢 خرید اشتراک جدید", "buy"), home)
 			return
 		}
-		c.say("اشتراک مورد نظر را انتخاب کنید.", append(bs, home)...)
+		title := "📦 لیست اشتراک‌های تو\n\nروی هر اشتراک بزنی می‌تونی وضعیت مصرف، تاریخ انقضا، لینک اتصال، کد QR و پنل اختصاصی رو ببینی:"
+		if a[0] == "renew" {
+			title = "🔄 تمدید اشتراک\n\nکدوم اشتراک رو می‌خوای تمدید کنی؟\nوقتی تمدید می‌کنی، زمان و حجم جدید روی همون لینک فعلیت اضافه می‌شه و اصلاً نیازی به تعویض کانفیگ نداری:"
+		}
+		c.say(title, append(bs, home)...)
 	case "sub", "qr", "url":
 		c.subscription(parse(a[1]), a[0])
 	case "history":
@@ -295,7 +371,7 @@ func (c *chat) route(action string) {
 	case "gifts":
 		var pending, earned int64
 		c.one("SELECT pending_gb,(SELECT coalesce(sum(gb),0) FROM bot_rewards WHERE recipient=$1) FROM bot_accounts WHERE user_id=$1", c.uid)(&pending, &earned)
-		c.say(fmt.Sprintf("💰 موجودی کیف پول: %s\n🎁 مجموع هدایا: %s گیگابایت\nدر انتظار فعال‌سازی: %s گیگابایت\nتخفیف سفارش بعدی: %s٪", money(c.wallet), fa(earned), fa(pending), fa(c.discount)), home)
+		c.say(fmt.Sprintf("🟡 کیف پول، هدایا و تخفیف‌های تو\n\n💰 موجودی کیف پول: %s\n(اگه موجودی کیف پولت کافی باشه، موقع خرید می‌تونی بدون کارت‌به‌کارت و به صورت آنی اشتراک بگیری!)\n\n🎁 مجموع حجم هدیه دریافتی: %s گیگابایت\n⏳ هدیه در انتظار فعال‌سازی: %s گیگابایت\n🎟 تخفیف سفارش بعدی تو: %s٪", money(c.wallet), fa(earned), fa(pending), fa(c.discount)), btn("🟢 خرید اشتراک", "buy"), home)
 	case "invite":
 		if !c.referrals {
 			c.invalid()
@@ -304,25 +380,17 @@ func (c *chat) route(action string) {
 		var invite uuid.UUID
 		var total, paid int
 		c.one(`SELECT invite,(SELECT count(*) FROM bot_accounts WHERE inviter=$1),(SELECT count(*) FROM bot_rewards WHERE recipient=$1 AND friend IS NOT NULL) FROM bot_accounts WHERE user_id=$1`, c.uid)(&invite, &total, &paid)
-		c.say(fa(fmt.Sprintf("با اولین خرید هر دوست %d گیگابایت هدیه بگیرید.\nدعوت‌ها: %d | خرید موفق: %d\n", c.reward, total, paid))+"https://t.me/"+c.username+"?start=ref_"+compact(invite), home)
+		c.say(fmt.Sprintf("🟠 دعوت از دوستان و دریافت حجم رایگان!\n\nدوستات رو با لینک اختصاصی زیر به اطلس دعوت کن؛ به محض اینکه اولین خریدشون رو انجام بدن، %s گیگابایت حجم هدیه خودکار به اشتراک فعالت اضافه می‌شه (یا برای خرید بعدیت ذخیره می‌شه) 🎉\n\n👥 تعداد دعوت‌های تو: %s نفر\n✅ خریدهای موفق: %s نفر\n\n🔗 لینک اختصاصی دعوت تو:\nhttps://t.me/%s?start=ref_%s", fa(c.reward), fa(total), fa(paid), c.username, compact(invite)), home)
 	case "help":
-		c.say("لینک اشتراک را از «اشتراک‌های من» کپی و در برنامه v2rayTun وارد کنید یا کد QR را اسکن کنید. لینک و کد خود را محرمانه نگه دارید.", home)
+		c.say("📖 راهنمای سریع اتصال به اطلس\n\n۱️⃣ از منوی پایین وارد «🔵 اشتراک‌های من» شو و اشتراکت رو انتخاب کن.\n۲️⃣ روی «🔗 دریافت لینک اشتراک» بزن و لینک رو کپی کن (یا «📲 کد QR» رو اسکن کن).\n۳️⃣ برنامه v2rayTun (برای اندروید، آیفون، ویندوز و مک) رو باز کن، روی علامت + بزن و لینک رو Import کن.\n۴️⃣ دکمه اتصال رو بزن و تمام! 🚀\n\n💡 نکته: از دکمه «👤 پنل اشتراک» هم می‌تونی با یک کلیک مستقیم وارد v2rayTun بشی و مصرف لحظه‌ای خودت رو ببینی.\n🔒 لینک اشتراک کاملاً شخصیه، لطفاً با کسی به اشتراک نذار.", btn("🔵 اشتراک‌های من", "subs"), home)
+	case "support":
+		if c.contact == "" {
+			c.say("💬 در حال حاضر حساب پشتیبانی ثبت نشده است.", home)
+			return
+		}
+		c.say("💬 پشتیبانی اطلس\n\nسوالی داری، توی اتصال مشکلی پیش اومده یا درباره سفارش و پرداختت راهنمایی می‌خوای؟\nخیلی راحت روی دکمه زیر بزن تا مستقیم به پشتیبانی پیام بدی.\n\n🆔 شناسه کاربری تو (برای پیگیری سریع‌تر بفرست): "+fmt.Sprint(c.id), link("💬 پیام به پشتیبانی (@"+c.contact+")", "https://t.me/"+c.contact), home)
 	default:
-		bs := []button{btn("🛒 خرید اشتراک", "buy"), btn("📦 اشتراک‌های من", "subs"), btn("🔄 تمدید اشتراک", "renew"), btn("💳 سوابق پرداخت", "history"), btn("💰 کیف پول و تخفیف‌ها", "gifts"), btn("📖 راهنمای اتصال", "help")}
-		if c.referrals {
-			bs = append(bs, btn("🎁 دعوت دوستان", "invite"))
-		}
-		if c.contact != "" {
-			bs = append(bs, link("💬 پشتیبانی", "https://t.me/"+c.contact))
-		}
-		if c.admin {
-			bs = append(bs, adminHome)
-		}
-		welcome := "به اطلس خوش آمدید 👋\n"
-		if c.wallet > 0 {
-			welcome += "موجودی کیف پول: " + money(c.wallet) + "\n"
-		}
-		welcome += "شناسه شما: " + fmt.Sprint(c.id)
-		c.say(welcome, bs...)
+		welcome := fmt.Sprintf("سلام رفیق! به ربات رسمی اطلس خوش اومدی 👋🚀\n\nاینجا می‌تونی خیلی سریع و راحت اشتراک پرسرعت و پایدار بگیری، حجم و زمانت رو آنلاین چک کنی و با یک کلیک روی همه گوشی‌ها و سیستم‌ها وصل بشی.\n\n💰 موجودی کیف پولت: %s\n🆔 شناسه کاربری تو: %d\n\n👇 از دکمه‌های رنگی پایین صفحه هر بخشی که می‌خوای رو انتخاب کن:", money(c.wallet), c.id)
+		c.sayMenu(welcome)
 	}
 }
