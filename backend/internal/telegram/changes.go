@@ -247,6 +247,15 @@ func (c *chat) apply(op change) {
 		c.exec("DELETE FROM bot_messages WHERE failed AND payload = '{}'::jsonb")
 	case "clear_failed":
 		c.exec("DELETE FROM bot_messages WHERE failed")
+	case "del_sub":
+		sid := parse(op.Target)
+		if sid == uuid.Nil {
+			c.invalid()
+			return
+		}
+		// Payments in transactions (ON DELETE SET NULL) and bot_orders (no FK) remain intact.
+		c.exec("DELETE FROM subscriptions WHERE id=$1", sid)
+		c.resync(uuid.Nil)
 	case "dm", "broadcast":
 		if op.Kind == "dm" && id == 0 {
 			c.invalid()

@@ -3,6 +3,7 @@ import { api } from "@/api/client";
 import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
+  BarChart3,
   Send,
   KeyRound,
   LayoutDashboard,
@@ -22,6 +23,7 @@ const navItems = [
   { to: "/nodes", label: "سرورها و مسیرها", icon: Server },
   { to: "/subscriptions", label: "اشتراک‌ها و پلن‌ها", icon: KeyRound },
   { to: "/telegram", label: "ربات تلگرام", icon: Send },
+  { to: "/finance", label: "مالی و حسابداری", icon: BarChart3 },
   { to: "/settings", label: "تنظیمات", icon: Settings },
 ];
 
@@ -65,7 +67,7 @@ export function AdminLayout() {
 
       <nav className="flex-1 space-y-1">
         {navItems.map((item) => {
-          if (item.to === "/telegram" && !mainAdmin) return null;
+          if ((item.to === "/telegram" || item.to === "/finance") && !mainAdmin) return null;
           const Icon = item.icon;
           const active = pathname === item.to;
           return (

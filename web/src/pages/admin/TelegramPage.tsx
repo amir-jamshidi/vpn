@@ -101,6 +101,7 @@ type Records = {
     card_holder: string;
     ordered: string;
     renewal: boolean;
+    order_kind?: "subscription" | "topup" | string;
   };
   rewards: { id: string; customer: string; friend?: string; days: number; gb: number; ordered: string };
   admins: { id: string };
@@ -544,7 +545,8 @@ export function TelegramPage() {
               <div className="space-y-1.5 min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-zinc-100">
-                    {o.renewal ? "تمدید" : "خرید"} <span dir="ltr" className="tabular">#{o.id}</span>
+                    {o.order_kind === "topup" ? "شارژ کیف پول" : o.renewal ? "تمدید" : "خرید"}{" "}
+                    <span dir="ltr" className="tabular">#{o.id}</span>
                   </span>
                   <Badge variant={orderStatusVariant[o.status_code] ?? "default"}>{o.status}</Badge>
                   <Badge variant="default">{paymentMethodLabel[o.payment_method] || o.payment_method}</Badge>
@@ -564,8 +566,12 @@ export function TelegramPage() {
                       <span dir="ltr" className="mr-1 text-sky-400">@{o.customer_username}</span>
                     )}
                   </span>
-                  <span>•</span>
-                  <span>{fa(o.days)} روز • {fa(o.gb)} گیگابایت</span>
+                  {o.order_kind !== "topup" && (
+                    <>
+                      <span>•</span>
+                      <span>{fa(o.days)} روز • {fa(o.gb)} گیگابایت</span>
+                    </>
+                  )}
                   {o.card_number && (
                     <>
                       <span>•</span>
@@ -990,7 +996,7 @@ export function TelegramPage() {
           <>
             <div className={rowCls}>
               <span className="text-xs text-zinc-400">
-                کارت‌های فعال به صورت چرخشی (Round-Robin) به کاربران نمایش داده می‌شوند.
+                همه کارت‌های فعال (تا ۴ کارت) همزمان به کاربر نمایش داده می‌شوند تا به هر کدام مایل بود واریز کند.
               </span>
               <Button size="sm" onClick={() => openForm("افزودن کارت بانکی", "card", cardFields())}>
                 <Plus className="h-4 w-4" />
@@ -1286,28 +1292,47 @@ export function TelegramPage() {
                               {sub.gb ? fa(sub.gb) + " گیگابایت" : "نامحدود"}
                             </span>
                           </div>
-                          {!u.banned && !["disabled", "revoked"].includes(sub.status) && (
-                            <div className="flex items-center gap-1.5">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() =>
-                                  openForm("هدیه حجم برای " + sub.name, "gb", [["حجم (۱ تا ۳۰۰ گیگابایت)"]], sub.id)
-                                }
-                              >
-                                حجم هدیه
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() =>
-                                  openForm("هدیه روز برای " + sub.name, "days", [["مدت (۱ تا ۹۰ روز)"]], sub.id)
-                                }
-                              >
-                                روز هدیه
-                              </Button>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {!u.banned && !["disabled", "revoked"].includes(sub.status) && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    openForm("هدیه حجم برای " + sub.name, "gb", [["حجم (۱ تا ۳۰۰ گیگابایت)"]], sub.id)
+                                  }
+                                >
+                                  حجم هدیه
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    openForm("هدیه روز برای " + sub.name, "days", [["مدت (۱ تا ۹۰ روز)"]], sub.id)
+                                  }
+                                >
+                                  روز هدیه
+                                </Button>
+                              </>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              onClick={() =>
+                                setConfirmAction({
+                                  kind: "del_sub",
+                                  target: sub.id,
+                                  title: `حذف اشتراک «${sub.name}»`,
+                                  description:
+                                    "این اشتراک به صورت کامل از پنل و سرورها حذف می‌شود، اما سوابق پرداخت و گزارش‌های مالی کاربر کاملاً حفظ می‌شوند.",
+                                  confirmLabel: "حذف اشتراک",
+                                  tone: "danger",
+                                })
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
                         </div>
                       ))}
                     </div>

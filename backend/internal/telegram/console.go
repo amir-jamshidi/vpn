@@ -91,7 +91,7 @@ func ApplyConsole(ctx context.Context, tx pgx.Tx, actor uuid.UUID, a Action) err
 		} else if toggle || a.Kind == "delete" {
 			return ErrInvalid
 		}
-	case "plan", "gb", "days":
+	case "plan", "gb", "days", "del_sub":
 		if a.Target == "" && a.Kind == "plan" && !toggle {
 			break
 		}
@@ -101,7 +101,9 @@ func ApplyConsole(ctx context.Context, tx pgx.Tx, actor uuid.UUID, a Action) err
 		}
 		var exists bool
 		query := "SELECT EXISTS(SELECT FROM plans WHERE id=$1 AND bot_visible)"
-		if a.Kind != "plan" {
+		if a.Kind == "del_sub" {
+			query = "SELECT EXISTS(SELECT FROM subscriptions WHERE id=$1)"
+		} else if a.Kind != "plan" {
 			query = "SELECT EXISTS(SELECT FROM subscriptions JOIN bot_accounts USING(user_id) WHERE id=$1)"
 		}
 		if !c.one(query, sid)(&exists) || !exists {
@@ -142,7 +144,7 @@ var sections = map[string]string{
 	"cards":  `SELECT id::text,number,holder,enabled FROM bot_cards ORDER BY bot_cards.id`,
 	"admins": `SELECT telegram_id::text AS id FROM bot_admins ORDER BY telegram_id`,
 	"orders": `SELECT o.id::text,u.telegram_id::text AS customer,u.display_name AS customer_name,coalesce(u.telegram_username,'') AS customer_username,
- o.days,o.gb,o.amount,o.created_at AS ordered,o.renewal IS NOT NULL AS renewal,
+ o.days,o.gb,o.amount,o.created_at AS ordered,o.renewal IS NOT NULL AS renewal,o.order_kind,
  o.payment_method,o.receipt_text,o.receipt_file_id<>'' AS has_receipt_photo,o.reject_reason,
  coalesce(NULLIF(o.card_number,''),(SELECT number FROM bot_cards WHERE id=o.card),'') AS card_number,
  coalesce(NULLIF(o.card_holder,''),(SELECT holder FROM bot_cards WHERE id=o.card),'') AS card_holder,
@@ -238,7 +240,7 @@ func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]a
 	var totals json.RawMessage
 	err := tx.QueryRow(ctx, `
 		WITH paid AS (
-			SELECT o.id, o.amount, o.renewal IS NOT NULL AS renewal, o.payment_method,
+			SELECT o.id, o.amount, o.renewal IS NOT NULL AS renewal, o.payment_method, o.order_kind,
 			       coalesce(o.reviewed_at, o.test_confirmed_at, o.created_at) AS paid_at
 			FROM bot_orders o
 			WHERE (o.status = 'approved' OR o.test_confirmed_at IS NOT NULL)
@@ -248,16 +250,27 @@ func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]a
 		SELECT jsonb_build_object(
 			'total_orders', count(*),
 			'total_amount', coalesce(sum(amount), 0),
-			'new_orders', count(*) FILTER (WHERE NOT renewal),
-			'new_amount', coalesce(sum(amount) FILTER (WHERE NOT renewal), 0),
-			'renewal_orders', count(*) FILTER (WHERE renewal),
-			'renewal_amount', coalesce(sum(amount) FILTER (WHERE renewal), 0),
+			'cash_in_orders', count(*) FILTER (WHERE payment_method = 'card'),
+			'cash_in_amount', coalesce(sum(amount) FILTER (WHERE payment_method = 'card'), 0),
+			'sub_orders', count(*) FILTER (WHERE order_kind <> 'topup'),
+			'sub_amount', coalesce(sum(amount) FILTER (WHERE order_kind <> 'topup'), 0),
+			'new_orders', count(*) FILTER (WHERE order_kind <> 'topup' AND NOT renewal),
+			'new_amount', coalesce(sum(amount) FILTER (WHERE order_kind <> 'topup' AND NOT renewal), 0),
+			'renewal_orders', count(*) FILTER (WHERE order_kind <> 'topup' AND renewal),
+			'renewal_amount', coalesce(sum(amount) FILTER (WHERE order_kind <> 'topup' AND renewal), 0),
+			'topup_orders', count(*) FILTER (WHERE order_kind = 'topup'),
+			'topup_amount', coalesce(sum(amount) FILTER (WHERE order_kind = 'topup'), 0),
 			'card_orders', count(*) FILTER (WHERE payment_method = 'card'),
 			'card_amount', coalesce(sum(amount) FILTER (WHERE payment_method = 'card'), 0),
 			'wallet_orders', count(*) FILTER (WHERE payment_method = 'wallet'),
 			'wallet_amount', coalesce(sum(amount) FILTER (WHERE payment_method = 'wallet'), 0),
 			'test_orders', count(*) FILTER (WHERE payment_method = 'test'),
-			'test_amount', coalesce(sum(amount) FILTER (WHERE payment_method = 'test'), 0)
+			'test_amount', coalesce(sum(amount) FILTER (WHERE payment_method = 'test'), 0),
+			'wallet_liability', coalesce((SELECT sum(wallet_balance) FROM users), 0),
+			'pending_review', (SELECT count(*) FROM bot_orders WHERE status = 'submitted'),
+			'rejected_orders', (SELECT count(*) FROM bot_orders WHERE status = 'rejected'
+				AND ($1::timestamptz IS NULL OR coalesce(reviewed_at, created_at) >= $1)
+				AND ($2::timestamptz IS NULL OR coalesce(reviewed_at, created_at) < $2))
 		) FROM paid
 	`, fromTime, toTime).Scan(&totals)
 	if err != nil {
@@ -271,6 +284,8 @@ func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]a
 				coalesce(NULLIF(o.card_number, ''), c.number, 'نامشخص') AS card_number,
 				coalesce(NULLIF(o.card_holder, ''), c.holder, '—') AS card_holder,
 				count(*) AS orders,
+				coalesce(sum(o.amount) FILTER (WHERE o.order_kind <> 'topup'), 0) AS sub_amount,
+				coalesce(sum(o.amount) FILTER (WHERE o.order_kind = 'topup'), 0) AS topup_amount,
 				coalesce(sum(o.amount), 0) AS amount
 			FROM bot_orders o
 			LEFT JOIN bot_cards c ON c.id = o.card
@@ -340,6 +355,7 @@ func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]a
 				coalesce(u.telegram_username, '') AS customer_username,
 				o.days, o.gb, o.amount,
 				o.renewal IS NOT NULL AS renewal,
+				o.order_kind,
 				o.payment_method,
 				coalesce(NULLIF(o.card_number, ''), c.number, '') AS card_number,
 				coalesce(NULLIF(o.card_holder, ''), c.holder, '') AS card_holder,

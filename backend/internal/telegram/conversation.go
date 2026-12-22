@@ -62,6 +62,9 @@ func parse(s string) uuid.UUID {
 }
 func btn(text, data string) button { return button{Text: text, Data: data} }
 func link(text, url string) button { return button{Text: text, URL: url} }
+func copyBtn(text, value string) button {
+	return button{Text: text, CopyText: &copyText{Text: value}}
+}
 
 var home = btn("🏠 بازگشت به منوی اصلی", "home")
 var adminHome = btn("👑 بازگشت به پنل مدیریت", "admin")
@@ -174,6 +177,14 @@ func (c *chat) say(text string, buttons ...button) {
 }
 func (c *chat) sayRows(text string, rows ...[]button) {
 	d := delivery{Text: text, ButtonRows: rows}
+	if c.editMsgID > 0 {
+		d.EditMessageID = c.editMsgID
+		c.editMsgID = 0
+	}
+	c.queue(c.id, d)
+}
+func (c *chat) sayHTMLRows(text string, rows ...[]button) {
+	d := delivery{Text: text, HTML: true, ButtonRows: rows}
 	if c.editMsgID > 0 {
 		d.EditMessageID = c.editMsgID
 		c.editMsgID = 0
@@ -338,8 +349,23 @@ func (c *chat) route(action string) {
 		c.quote(uuid.Nil, parse(a[2]), number(a[1]), n)
 	case "wpay":
 		c.walletPay(number(a[1]))
+	case "topup":
+		c.topupMenu()
+	case "topup_amt":
+		c.topupQuote(number(a[1]))
+	case "topup_custom":
+		c.ask("topup_in", "💳 شارژ کیف پول با مبلغ دلخواه\n\nمبلغ مورد نظرت رو به تومان بنویس و بفرست (از ۱۰٬۰۰۰ تا ۵۰٬۰۰۰٬۰۰۰ تومان، مثلاً ۲۵۰۰۰۰):", btn("🔙 بازگشت", "topup"))
+	case "topup_in":
+		amt := number(c.input)
+		if amt < 10000 || amt > 50000000 {
+			c.ask("topup_in", "❗️ مبلغ وارد شده معتبر نیست.\nلطفاً عددی بین ۱۰٬۰۰۰ تا ۵۰٬۰۰۰٬۰۰۰ تومان وارد کن (مثلاً ۳۰۰۰۰۰):", btn("🔙 بازگشت", "topup"))
+			return
+		}
+		c.topupQuote(amt)
 	case "receipt":
 		c.askReceipt(number(a[1]))
+	case "rcard":
+		c.selectReceiptCard(number(a[1]), number(a[2]))
 	case "submit":
 		c.submitReceipt(number(a[1]))
 	case "cancel":
@@ -371,7 +397,10 @@ func (c *chat) route(action string) {
 	case "gifts":
 		var pending, earned int64
 		c.one("SELECT pending_gb,(SELECT coalesce(sum(gb),0) FROM bot_rewards WHERE recipient=$1) FROM bot_accounts WHERE user_id=$1", c.uid)(&pending, &earned)
-		c.say(fmt.Sprintf("🟡 کیف پول، هدایا و تخفیف‌های تو\n\n💰 موجودی کیف پول: %s\n(اگه موجودی کیف پولت کافی باشه، موقع خرید می‌تونی بدون کارت‌به‌کارت و به صورت آنی اشتراک بگیری!)\n\n🎁 مجموع حجم هدیه دریافتی: %s گیگابایت\n⏳ هدیه در انتظار فعال‌سازی: %s گیگابایت\n🎟 تخفیف سفارش بعدی تو: %s٪", money(c.wallet), fa(earned), fa(pending), fa(c.discount)), btn("🟢 خرید اشتراک", "buy"), home)
+		c.sayRows(fmt.Sprintf("🟡 کیف پول، هدایا و تخفیف‌های تو\n\n💰 موجودی کیف پول: %s\n(اگه موجودی کیف پولت کافی باشه، موقع خرید می‌تونی بدون کارت‌به‌کارت و به صورت آنی اشتراک بگیری!)\n\n🎁 مجموع حجم هدیه دریافتی: %s گیگابایت\n⏳ هدیه در انتظار فعال‌سازی: %s گیگابایت\n🎟 تخفیف سفارش بعدی تو: %s٪", money(c.wallet), fa(earned), fa(pending), fa(c.discount)),
+			[]button{btn("➕ شارژ کیف پول", "topup"), btn("🟢 خرید اشتراک", "buy")},
+			[]button{home},
+		)
 	case "invite":
 		if !c.referrals {
 			c.invalid()

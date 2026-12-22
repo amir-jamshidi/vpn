@@ -59,13 +59,18 @@ type update struct {
 		Message  message
 	} `json:"callback_query"`
 }
-type button struct {
+type copyText struct {
 	Text string `json:"text"`
-	Data string `json:"callback_data,omitempty"`
-	URL  string `json:"url,omitempty"`
+}
+type button struct {
+	Text     string    `json:"text"`
+	Data     string    `json:"callback_data,omitempty"`
+	URL      string    `json:"url,omitempty"`
+	CopyText *copyText `json:"copy_text,omitempty"`
 }
 type delivery struct {
 	Text          string     `json:"Text,omitempty"`
+	HTML          bool       `json:"HTML,omitempty"`
 	QR            string     `json:"QR,omitempty"`
 	PhotoFileID   string     `json:"PhotoFileID,omitempty"`
 	Caption       string     `json:"Caption,omitempty"`
@@ -244,6 +249,9 @@ func (b *bot) deliver(ctx context.Context) {
 				"text":                 d.Text,
 				"link_preview_options": map[string]bool{"is_disabled": true},
 			}
+			if d.HTML {
+				editBody["parse_mode"] = "HTML"
+			}
 			if len(inlineRows) > 0 {
 				editBody["reply_markup"] = map[string]any{"inline_keyboard": inlineRows}
 			}
@@ -251,6 +259,9 @@ func (b *bot) deliver(ctx context.Context) {
 			if err != nil && code == 400 {
 				// Fallback to sendMessage if message cannot be edited (e.g. photo message or old message)
 				sendBody := map[string]any{"chat_id": chat, "text": d.Text, "link_preview_options": map[string]bool{"is_disabled": true}}
+				if d.HTML {
+					sendBody["parse_mode"] = "HTML"
+				}
 				if len(inlineRows) > 0 {
 					sendBody["reply_markup"] = map[string]any{"inline_keyboard": inlineRows}
 				}
@@ -258,6 +269,9 @@ func (b *bot) deliver(ctx context.Context) {
 			}
 		} else {
 			body := map[string]any{"chat_id": chat, "text": d.Text, "link_preview_options": map[string]bool{"is_disabled": true}}
+			if d.HTML {
+				body["parse_mode"] = "HTML"
+			}
 			if len(d.ReplyKeyboard) > 0 {
 				kb := make([][]map[string]string, 0, len(d.ReplyKeyboard))
 				for _, row := range d.ReplyKeyboard {
