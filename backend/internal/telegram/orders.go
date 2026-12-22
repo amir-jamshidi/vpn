@@ -498,29 +498,93 @@ func (c *chat) grantReferral(inviter uuid.UUID) {
 	}
 	c.queue(telegram, delivery{Text: "🎁 " + fa(c.reward) + " گیگابایت بابت دعوت دوستتان! " + msg})
 }
+func progressBar(remainPct float64, isTime bool) string {
+	if remainPct < 0 {
+		remainPct = 0
+	}
+	if remainPct > 100 {
+		remainPct = 100
+	}
+	filled := int((remainPct + 5) / 10)
+	if filled > 10 {
+		filled = 10
+	}
+	if filled < 0 {
+		filled = 0
+	}
+	fillBlock := "🟩"
+	if isTime {
+		fillBlock = "🟦"
+		if remainPct <= 20 {
+			fillBlock = "🟥"
+		} else if remainPct <= 40 {
+			fillBlock = "🟨"
+		}
+	} else {
+		if remainPct <= 15 {
+			fillBlock = "🟥"
+		} else if remainPct <= 40 {
+			fillBlock = "🟨"
+		}
+	}
+	return strings.Repeat(fillBlock, filled) + strings.Repeat("⬜", 10-filled)
+}
+
 func (c *chat) subscription(id uuid.UUID, action string) {
 	var token, name, status string
 	var limit, used int64
 	var expiry *time.Time
-	if !c.one("SELECT sub_token,name,status,data_limit_bytes,billed_used_bytes,expires_at FROM subscriptions WHERE id=$1 AND user_id=$2 AND status NOT IN ('disabled','revoked')", id, c.uid)(&token, &name, &status, &limit, &used, &expiry) {
+	var createdAt time.Time
+	if !c.one("SELECT sub_token,name,status,data_limit_bytes,billed_used_bytes,expires_at,created_at FROM subscriptions WHERE id=$1 AND user_id=$2 AND status NOT IN ('disabled','revoked')", id, c.uid)(&token, &name, &status, &limit, &used, &expiry, &createdAt) {
 		c.invalid()
 		return
 	}
 	key := compact(id)
 	url := c.base + "/sub/" + token
-	end, total := "نامحدود", "نامحدود"
+	end := "نامحدود"
+	now := time.Now()
+	timeSection := "⏳ زمان باقی‌مانده: نامحدود"
 	if expiry != nil {
 		end = date(*expiry)
-		if expiry.Before(time.Now()) {
+		if expiry.Before(now) {
 			status = "expired"
+			timeSection = fmt.Sprintf("⏳ وضعیت زمان:\n%s ۰٪\n▫️ تاریخ انقضا: %s (منقضی شده)", progressBar(0, true), end)
+		} else {
+			totalDur := expiry.Sub(createdAt)
+			remDur := expiry.Sub(now)
+			pct := 100.0
+			if totalDur > 0 {
+				pct = float64(remDur) * 100 / float64(totalDur)
+				if pct > 100 {
+					pct = 100
+				}
+			}
+			daysLeft := int(remDur.Hours() / 24)
+			hoursLeft := int(remDur.Hours()) % 24
+			remTimeLabel := fmt.Sprintf("%s روز و %s ساعت", fa(daysLeft), fa(hoursLeft))
+			if daysLeft == 0 {
+				remTimeLabel = fmt.Sprintf("%s ساعت", fa(max(1, hoursLeft)))
+			}
+			timeSection = fmt.Sprintf("⏳ وضعیت زمان:\n%s %s٪\n▫️ باقی‌مانده: %s\n▫️ تاریخ انقضا: %s", progressBar(pct, true), fa(int(pct+0.5)), remTimeLabel, end)
 		}
 	}
+
+	volSection := fmt.Sprintf("📊 وضعیت حجم:\n▫️ مصرف‌شده: %s گیگابایت\n▫️ حجم کل: نامحدود", fa(fmt.Sprintf("%.2f", float64(used)/float64(gb))))
 	if limit > 0 {
-		total = fa(fmt.Sprintf("%.2f", float64(limit)/float64(gb)))
+		rem := limit - used
+		if rem < 0 {
+			rem = 0
+		}
 		if used >= limit {
 			status = "limited"
 		}
+		remPct := float64(rem) * 100 / float64(limit)
+		usedGB := fa(fmt.Sprintf("%.2f", float64(used)/float64(gb)))
+		totalGB := fa(fmt.Sprintf("%.2f", float64(limit)/float64(gb)))
+		remGB := fa(fmt.Sprintf("%.2f", float64(rem)/float64(gb)))
+		volSection = fmt.Sprintf("📊 وضعیت حجم:\n%s %s٪\n▫️ باقی‌مانده: %s گیگابایت\n▫️ مصرف‌شده: %s از %s گیگابایت", progressBar(remPct, false), fa(int(remPct+0.5)), remGB, usedGB, totalGB)
 	}
+
 	var rows [][]button
 	if status == "active" && c.base != "" {
 		if action == "qr" {
@@ -539,15 +603,9 @@ func (c *chat) subscription(id uuid.UUID, action string) {
 	}
 	title := map[string]string{"active": "🟢 فعال", "expired": "🔴 منقضی شده", "limited": "🟠 اتمام حجم"}[status]
 	rows = append(rows, []button{btn("🔄 تمدید این اشتراک", "buy:"+key), home})
-	remStr := "نامحدود"
-	if limit > 0 {
-		rem := limit - used
-		if rem < 0 {
-			rem = 0
-		}
-		remStr = fa(fmt.Sprintf("%.2f", float64(rem)/float64(gb))) + " گیگابایت"
-	}
-	c.sayRows(fmt.Sprintf("📦 %s\n\n📡 وضعیت: %s\n📊 مصرف‌شده: %s از %s گیگابایت\n🔋 باقی‌مانده: %s\n📅 تاریخ انقضا: %s\n\n👇 از دکمه‌های زیر می‌تونی لینک اتصال، کد QR یا تمدید رو انجام بدی:", name, title, fa(fmt.Sprintf("%.2f", float64(used)/float64(gb))), total, remStr, end), rows...)
+
+	msg := fmt.Sprintf("📦 %s\n📡 وضعیت: %s\n━━━━━━━━━━━━━━━\n%s\n━━━━━━━━━━━━━━━\n%s\n\n👇 از دکمه‌های زیر می‌تونی لینک اتصال، کد QR یا تمدید رو انجام بدی:", name, title, volSection, timeSection)
+	c.sayRows(msg, rows...)
 }
 func (c *chat) history(page int64) {
 	rows, err := c.tx.Query(c.ctx, `SELECT coalesce(NULLIF(order_code,''),id::text),days,gb,amount,coalesce(reviewed_at,test_confirmed_at,created_at),renewal IS NOT NULL,order_kind FROM bot_orders WHERE buyer=$1 AND (status='approved' OR test_confirmed_at IS NOT NULL) ORDER BY id DESC LIMIT 11 OFFSET $2`, c.uid, page*10)

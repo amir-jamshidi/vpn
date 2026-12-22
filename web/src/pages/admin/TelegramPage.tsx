@@ -959,8 +959,8 @@ export function TelegramPage() {
               <div className="flex items-start gap-2.5">
                 <Bell className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
                 <div>
-                  <div className="font-medium text-zinc-100">هشدار اتمام حجم و انقضا به کاربران</div>
-                  <p className="text-xs text-zinc-400">اطلاع‌رسانی خودکار در تلگرام هنگام رسیدن به ۸۰٪ مصرف حجم یا ۳ روز مانده به انقضا</p>
+                  <div className="font-medium text-zinc-100">هشدار اتمام حجم، انقضا و عدم اتصال به کاربران</div>
+                  <p className="text-xs text-zinc-400">اطلاع‌رسانی خودکار در تلگرام هنگام رسیدن به ۱۵٪ حجم باقی‌مانده، ۳ روز مانده به انقضا، یا ۳ روز عدم اتصال به اشتراک معتبر</p>
                 </div>
               </div>
               <Switch
