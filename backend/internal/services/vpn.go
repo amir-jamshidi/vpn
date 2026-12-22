@@ -643,15 +643,34 @@ func (s *VPNService) BuildPublicSubInfo(ctx context.Context, sub *models.Subscri
 	var configs []models.ConfigLink
 	var uris []string
 	if sub.Status == "active" {
+		allowedSet := map[uuid.UUID]bool{}
+		var allowedIDs []uuid.UUID
+		if err := s.DB.Pool.QueryRow(ctx, `SELECT COALESCE(allowed_node_ids, '{}') FROM subscriptions WHERE id = $1`, sub.ID).Scan(&allowedIDs); err == nil {
+			for _, id := range allowedIDs {
+				allowedSet[id] = true
+			}
+		}
+
 		activeRoutes, _ := s.ListRoutes(ctx, true)
 		autoFailover := s.IsAutoFailoverEnabled(ctx)
 		routesByIran := map[uuid.UUID][]models.NodeRoute{}
 		for _, rt := range activeRoutes {
+			if len(allowedSet) > 0 && !allowedSet[rt.IranNodeID] && !allowedSet[rt.ForeignNodeID] {
+				continue
+			}
 			routesByIran[rt.IranNodeID] = append(routesByIran[rt.IranNodeID], rt)
 		}
 
 		for i := range targetNodes {
 			n := &targetNodes[i]
+			if len(allowedSet) > 0 {
+				if n.Role == "iran_edge" && len(routesByIran[n.ID]) == 0 && !allowedSet[n.ID] {
+					continue
+				}
+				if n.Role != "iran_edge" && !allowedSet[n.ID] {
+					continue
+				}
+			}
 			if n.Role == "iran_edge" && len(routesByIran[n.ID]) > 0 {
 				candidates := routesByIran[n.ID]
 				if autoFailover {

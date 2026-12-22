@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -78,8 +79,17 @@ const (
 	kbHistory  = "💳 سوابق پرداخت"
 	kbHelp     = "📖 راهنمای اتصال"
 	kbSupport  = "💬 پشتیبانی"
+	kbTrial    = "⚡ اشتراک تست FULL W"
 	kbAdmin    = "👑 پنل مدیریت"
 )
+
+type trialConfig struct {
+	Enabled        bool     `json:"enabled"`
+	Hours          int      `json:"hours"`
+	MB             int64    `json:"mb"`
+	MaxConnections int      `json:"max_connections"`
+	NodeIDs        []string `json:"node_ids"`
+}
 
 type chat struct {
 	*bot
@@ -98,6 +108,7 @@ type chat struct {
 	discount          int64
 	version           int64
 	referrals, custom bool
+	trial             trialConfig
 	base, contact     string
 }
 
@@ -157,6 +168,9 @@ func (c *chat) mainKeyboard() [][]string {
 		rows = append(rows, []string{kbHelp, kbSupport})
 	} else {
 		rows = append(rows, []string{kbHelp})
+	}
+	if c.trial.Enabled {
+		rows = append(rows, []string{kbTrial})
 	}
 	if c.admin {
 		rows = append(rows, []string{kbAdmin})
@@ -246,11 +260,25 @@ func (b *bot) process(ctx context.Context, u update) error {
 			c.say("حساب شما غیرفعال است.")
 			return c.err
 		}
+		var trialRaw []byte
 		c.one(`SELECT (SELECT value::text::bigint FROM system_settings WHERE key='price_per_gb_toman'),
  (SELECT value::text::bigint FROM system_settings WHERE key='bot_reward_gb'),
  (SELECT value::text::boolean FROM system_settings WHERE key='bot_referrals'),
  (SELECT value::text::boolean FROM system_settings WHERE key='bot_custom'),
- (SELECT value#>>'{}' FROM system_settings WHERE key='bot_support')`)(&c.rate, &c.reward, &c.referrals, &c.custom, &c.contact)
+ (SELECT value#>>'{}' FROM system_settings WHERE key='bot_support'),
+ COALESCE((SELECT value FROM system_settings WHERE key='bot_trial'), '{"enabled":true,"hours":24,"mb":500,"max_connections":1,"node_ids":[]}'::jsonb)`)(&c.rate, &c.reward, &c.referrals, &c.custom, &c.contact, &trialRaw)
+		if len(trialRaw) > 0 {
+			_ = json.Unmarshal(trialRaw, &c.trial)
+		}
+		if c.trial.Hours <= 0 {
+			c.trial.Hours = 24
+		}
+		if c.trial.MB <= 0 {
+			c.trial.MB = 500
+		}
+		if c.trial.MaxConnections <= 0 {
+			c.trial.MaxConnections = 1
+		}
 		if c.contact == "" {
 			c.contact = b.support
 		}
@@ -290,6 +318,8 @@ func (b *bot) process(ctx context.Context, u update) error {
 				action = "help"
 			case kbSupport:
 				action = "support"
+			case kbTrial:
+				action = "trial"
 			default:
 				switch {
 				case strings.HasPrefix(c.input, "/") || c.state == "":
@@ -418,6 +448,8 @@ func (c *chat) route(action string) {
 			return
 		}
 		c.say("💬 پشتیبانی اطلس\n\nسوالی داری، توی اتصال مشکلی پیش اومده یا درباره سفارش و پرداختت راهنمایی می‌خوای؟\nخیلی راحت روی دکمه زیر بزن تا مستقیم به پشتیبانی پیام بدی.\n\n🆔 شناسه کاربری تو (برای پیگیری سریع‌تر بفرست): "+fmt.Sprint(c.id), link("💬 پیام به پشتیبانی (@"+c.contact+")", "https://t.me/"+c.contact), home)
+	case "trial":
+		c.claimTrial()
 	default:
 		welcome := fmt.Sprintf("سلام رفیق! به ربات رسمی اطلس خوش اومدی 👋🚀\n\nاینجا می‌تونی خیلی سریع و راحت اشتراک پرسرعت و پایدار بگیری، حجم و زمانت رو آنلاین چک کنی و با یک کلیک روی همه گوشی‌ها و سیستم‌ها وصل بشی.\n\n💰 موجودی کیف پولت: %s\n🆔 شناسه کاربری تو: %d\n\n👇 از دکمه‌های رنگی پایین صفحه هر بخشی که می‌خوای رو انتخاب کن:", money(c.wallet), c.id)
 		c.sayMenu(welcome)

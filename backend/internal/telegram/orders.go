@@ -588,3 +588,58 @@ func (c *chat) history(page int64) {
 	}
 	c.say(strings.Join(lines, "\n"), append(bs, home)...)
 }
+
+func (c *chat) claimTrial() {
+	if !c.trial.Enabled {
+		c.say("⚡ اشتراک تست رایگان در حال حاضر غیرفعال است.\nمی‌تونی با کمترین هزینه یک اشتراک دلخواه تهیه کنی 👇", btn("🟢 خرید اشتراک", "buy"), home)
+		return
+	}
+	if c.base == "" {
+		c.say("آدرس پنل اشتراک هنوز تنظیم نشده است.", home)
+		return
+	}
+	var claimedAt *time.Time
+	if !c.one("SELECT trial_claimed_at FROM bot_accounts WHERE user_id=$1 FOR UPDATE", c.uid)(&claimedAt) {
+		c.invalid()
+		return
+	}
+	if claimedAt != nil {
+		c.say("⚡ تو قبلاً از اشتراک تست رایگان FULL W استفاده کردی!\n\nهر کاربر فقط یک بار می‌تونه اشتراک تست بگیره. اگه از سرعت و کیفیتش راضی بودی، همین الان می‌تونی اشتراک اصلیت رو با هر حجم و مدتی که دوست داری تهیه کنی 👇", btn("🟢 خرید اشتراک اصلی", "buy"), btn("🔵 اشتراک‌های من", "subs"), home)
+		return
+	}
+	var allowedNodes []uuid.UUID
+	for _, raw := range c.trial.NodeIDs {
+		if id, err := uuid.Parse(strings.TrimSpace(raw)); err == nil && id != uuid.Nil {
+			allowedNodes = append(allowedNodes, id)
+		}
+	}
+	expiry := time.Now().Add(time.Duration(c.trial.Hours) * time.Hour)
+	limitBytes := c.trial.MB * 1024 * 1024
+	sub, err := services.CreateSubscription(c.ctx, c.tx, models.Subscription{
+		UserID:            c.uid,
+		Name:              "⚡ تست FULL W",
+		DataLimitBytes:    limitBytes,
+		TrafficMultiplier: 1,
+		MaxConnections:    c.trial.MaxConnections,
+		ExpiresAt:         &expiry,
+		AllowedNodeIDs:    allowedNodes,
+		Note:              "اشتراک تست رایگان FULL W",
+	})
+	if err != nil {
+		c.err = err
+		return
+	}
+	c.exec("UPDATE bot_accounts SET trial_claimed_at=now() WHERE user_id=$1", c.uid)
+	c.resync(sub.ID)
+
+	volLabel := fmt.Sprintf("%s مگابایت", fa(c.trial.MB))
+	if c.trial.MB >= 1024 && c.trial.MB%1024 == 0 {
+		volLabel = fmt.Sprintf("%s گیگابایت", fa(c.trial.MB/1024))
+	}
+	durLabel := fmt.Sprintf("%s ساعت", fa(c.trial.Hours))
+	if c.trial.Hours >= 24 && c.trial.Hours%24 == 0 {
+		durLabel = fmt.Sprintf("%s روز", fa(c.trial.Hours/24))
+	}
+	c.say(fmt.Sprintf("⚡ اشتراک تست رایگان FULL W برای تو فعال شد! 🎉\n\n⏳ مدت اعتبار: %s\n📊 حجم هدیه تست: %s\n📱 حداکثر دستگاه همزمان: %s\n\nسرعت و پایداری رو تست کن و هر زمان آماده بودی اشتراک اصلیت رو بگیر 👇", durLabel, volLabel, fa(c.trial.MaxConnections)))
+	c.subscription(sub.ID, "sub")
+}

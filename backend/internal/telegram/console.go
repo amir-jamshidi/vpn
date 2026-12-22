@@ -61,6 +61,14 @@ func ApplyConsole(ctx context.Context, tx pgx.Tx, actor uuid.UUID, a Action) err
 		if a.Target != "" {
 			return ErrInvalid
 		}
+	case "trial":
+		if a.Target != "" || a.Value == "" {
+			return ErrInvalid
+		}
+	case "reset_trial":
+		if id <= 0 {
+			return ErrInvalid
+		}
 	case "dm", "discount", "ban", "restore":
 		var banned bool
 		if id <= 0 || !c.one("SELECT is_banned FROM users JOIN bot_accounts ON id=user_id WHERE telegram_id=$1", id)(&banned) || banned != (a.Kind == "restore") {
@@ -129,6 +137,8 @@ const overview = `SELECT jsonb_build_object(
  'reward',(SELECT value FROM system_settings WHERE key='bot_reward_gb'),
  'admin_alerts',coalesce((SELECT value::text::boolean FROM system_settings WHERE key='bot_admin_alerts'),true),
  'expiry_alerts',coalesce((SELECT value::text::boolean FROM system_settings WHERE key='bot_expiry_alerts'),true),
+ 'trial',coalesce((SELECT value FROM system_settings WHERE key='bot_trial'),'{"enabled":true,"hours":24,"mb":500,"max_connections":1,"node_ids":[]}'::jsonb),
+ 'nodes',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name,'role',role,'region',region,'is_active',is_active) ORDER BY role,name) FROM nodes WHERE is_active AND NOT is_killed),'[]'::jsonb),
  'users',(SELECT count(*) FROM bot_accounts),
  'active',(SELECT count(*) FROM subscriptions s JOIN bot_accounts USING(user_id) JOIN users u ON u.id=s.user_id WHERE status='active' AND NOT is_banned),
  'sales',(SELECT count(*) FROM bot_orders WHERE status='approved' OR test_confirmed_at IS NOT NULL),
@@ -167,7 +177,7 @@ var sections = map[string]string{
  FROM bot_orders o JOIN users u ON u.id=o.buyer ORDER BY (o.status='submitted') DESC, o.id DESC`,
 	"rewards": `SELECT r.id::text,u.telegram_id::text AS customer,f.telegram_id::text AS friend,r.gb,r.days,r.created_at AS ordered
  FROM bot_rewards r LEFT JOIN users u ON u.id=r.recipient LEFT JOIN users f ON f.id=r.friend ORDER BY r.id DESC`,
-	"users": `SELECT u.telegram_id::text AS id,u.display_name AS name,u.telegram_username AS username,u.is_banned AS banned,u.wallet_balance,b.discount,b.pending_gb,
+	"users": `SELECT u.telegram_id::text AS id,u.display_name AS name,u.telegram_username AS username,u.is_banned AS banned,u.wallet_balance,b.discount,b.pending_gb,b.trial_claimed_at IS NOT NULL AS trial_claimed,
  coalesce((SELECT jsonb_agg(jsonb_build_object('id',s.id,'name',s.name,'gb',s.data_limit_bytes/1073741824,'status',s.status) ORDER BY s.created_at DESC) FROM subscriptions s WHERE s.user_id=u.id),'[]') AS subs
  FROM bot_accounts b JOIN users u ON u.id=b.user_id
  WHERE $2='' OR u.telegram_id::text=$2 OR u.telegram_username ILIKE '%'||$2||'%' OR u.display_name ILIKE '%'||$2||'%' ORDER BY started_at DESC,u.id`,

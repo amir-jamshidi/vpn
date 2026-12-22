@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -256,6 +257,31 @@ func (c *chat) apply(op change) {
 		// Payments in transactions (ON DELETE SET NULL) and bot_orders (no FK) remain intact.
 		c.exec("DELETE FROM subscriptions WHERE id=$1", sid)
 		c.resync(uuid.Nil)
+	case "trial":
+		var cfg trialConfig
+		if err := json.Unmarshal([]byte(op.Value), &cfg); err != nil {
+			c.invalid()
+			return
+		}
+		if cfg.Hours < 1 || cfg.Hours > 720 || cfg.MB < 50 || cfg.MB > 102400 || cfg.MaxConnections < 1 || cfg.MaxConnections > 10 {
+			c.invalid()
+			return
+		}
+		cleanNodes := []string{}
+		for _, raw := range cfg.NodeIDs {
+			if uid, err := uuid.Parse(strings.TrimSpace(raw)); err == nil && uid != uuid.Nil {
+				cleanNodes = append(cleanNodes, uid.String())
+			}
+		}
+		cfg.NodeIDs = cleanNodes
+		raw, _ := json.Marshal(cfg)
+		c.exec("INSERT INTO system_settings(key,value,updated_at) VALUES('bot_trial',$1::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()", raw)
+	case "reset_trial":
+		if id <= 0 {
+			c.invalid()
+			return
+		}
+		c.exec("UPDATE bot_accounts SET trial_claimed_at=NULL WHERE user_id=(SELECT id FROM users WHERE telegram_id=$1)", id)
 	case "dm", "broadcast":
 		if op.Kind == "dm" && id == 0 {
 			c.invalid()

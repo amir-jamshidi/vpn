@@ -24,6 +24,7 @@ import {
   Users,
   Wallet,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,22 @@ const sections = {
 
 type Section = keyof typeof sections;
 
+type TrialConfig = {
+  enabled: boolean;
+  hours: number;
+  mb: number;
+  max_connections: number;
+  node_ids: string[];
+};
+
+type BotNode = {
+  id: string;
+  name: string;
+  role: string;
+  region: string;
+  is_active: boolean;
+};
+
 type Summary = {
   enabled: boolean;
   online: boolean;
@@ -59,6 +76,8 @@ type Summary = {
   reward: number;
   admin_alerts: boolean;
   expiry_alerts: boolean;
+  trial: TrialConfig;
+  nodes: BotNode[];
   users: number;
   active: number;
   sales: number;
@@ -82,6 +101,7 @@ type Records = {
     wallet_balance: number;
     discount: number;
     pending_gb: number;
+    trial_claimed?: boolean;
     subs: Subscription[];
   };
   orders: {
@@ -949,6 +969,13 @@ export function TelegramPage() {
                 onCheckedChange={(next) => change.mutate({ kind: "expiry_alerts", value: String(next) })}
               />
             </div>
+
+            <TrialSettingsBlock
+              trial={s.trial}
+              nodes={s.nodes || []}
+              saving={change.isPending}
+              onSave={(cfg) => change.mutate({ kind: "trial", value: JSON.stringify(cfg) })}
+            />
           </>
         )}
 
@@ -1276,6 +1303,25 @@ export function TelegramPage() {
                         >
                           تخفیف
                         </Button>
+                        {u.trial_claimed && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setConfirmAction({
+                                kind: "reset_trial",
+                                target: u.id,
+                                title: `ریست اشتراک تست برای ${u.name || u.id}`,
+                                description: "با این کار کاربر می‌تواند یک بار دیگر اشتراک تست رایگان FULL W دریافت کند.",
+                                confirmLabel: "ریست کن",
+                                tone: "info",
+                              })
+                            }
+                          >
+                            <Zap className="h-3.5 w-3.5 text-amber-400" />
+                            ریست تست
+                          </Button>
+                        )}
                       </>
                     )}
                   </div>
@@ -1492,6 +1538,141 @@ export function TelegramPage() {
           loading={change.isPending}
         />
       )}
+    </div>
+  );
+}
+
+function TrialSettingsBlock({
+  trial,
+  nodes,
+  saving,
+  onSave,
+}: {
+  trial: TrialConfig;
+  nodes: BotNode[];
+  saving: boolean;
+  onSave: (cfg: TrialConfig) => void;
+}) {
+  const [enabled, setEnabled] = useState(trial?.enabled ?? true);
+  const [hours, setHours] = useState(String(trial?.hours ?? 24));
+  const [mb, setMb] = useState(String(trial?.mb ?? 500));
+  const [maxConn, setMaxConn] = useState(String(trial?.max_connections ?? 1));
+  const [nodeIds, setNodeIds] = useState<string[]>(trial?.node_ids ?? []);
+
+  useEffect(() => {
+    if (!trial) return;
+    setEnabled(trial.enabled);
+    setHours(String(trial.hours));
+    setMb(String(trial.mb));
+    setMaxConn(String(trial.max_connections));
+    setNodeIds(trial.node_ids || []);
+  }, [trial]);
+
+  const toggleNode = (id: string) => {
+    setNodeIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  return (
+    <div className="border-t border-white/[0.07] py-4 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <Zap className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
+          <div>
+            <div className="font-semibold text-zinc-100">اشتراک تست رایگان (⚡ FULL W)</div>
+            <p className="text-xs text-zinc-400">
+              هر کاربر فقط یک بار می‌تواند اشتراک تست دریافت کند. مدت، حجم، تعداد دستگاه و سرورهای مجاز را اینجا تنظیم کنید.
+            </p>
+          </div>
+        </div>
+        <Switch checked={enabled} disabled={saving} onCheckedChange={setEnabled} />
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <label className="space-y-1 text-xs text-zinc-400">
+          <span className="block">مدت اعتبار (ساعت • ۱ تا ۷۲۰)</span>
+          <Input
+            type="number"
+            min={1}
+            max={720}
+            dir="ltr"
+            value={hours}
+            onChange={(e) => setHours(e.target.value)}
+            className="h-9 text-xs"
+          />
+        </label>
+        <label className="space-y-1 text-xs text-zinc-400">
+          <span className="block">حجم تست (مگابایت • ۵۰ تا ۱۰۲۴۰۰)</span>
+          <Input
+            type="number"
+            min={50}
+            max={102400}
+            dir="ltr"
+            value={mb}
+            onChange={(e) => setMb(e.target.value)}
+            className="h-9 text-xs"
+          />
+        </label>
+        <label className="space-y-1 text-xs text-zinc-400">
+          <span className="block">حداکثر دستگاه همزمان (۱ تا ۱۰)</span>
+          <Input
+            type="number"
+            min={1}
+            max={10}
+            dir="ltr"
+            value={maxConn}
+            onChange={(e) => setMaxConn(e.target.value)}
+            className="h-9 text-xs"
+          />
+        </label>
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-xs text-zinc-400">
+          سرورهای مجاز برای اشتراک تست (در صورت انتخاب نکردن هیچ سروری، همه سرورهای فعال در دسترس خواهند بود):
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={nodeIds.length === 0 ? "default" : "outline"}
+            onClick={() => setNodeIds([])}
+          >
+            همه سرورها
+          </Button>
+          {nodes.map((n) => {
+            const active = nodeIds.includes(n.id);
+            return (
+              <Button
+                key={n.id}
+                type="button"
+                size="sm"
+                variant={active ? "default" : "outline"}
+                onClick={() => toggleNode(n.id)}
+              >
+                {n.name} {n.region ? `(${n.region})` : ""}
+              </Button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="flex justify-end">
+        <Button
+          size="sm"
+          disabled={saving}
+          onClick={() =>
+            onSave({
+              enabled,
+              hours: Math.max(1, Number(hours) || 24),
+              mb: Math.max(50, Number(mb) || 500),
+              max_connections: Math.max(1, Number(maxConn) || 1),
+              node_ids: nodeIds,
+            })
+          }
+        >
+          {saving ? "در حال ذخیره..." : "ذخیره تنظیمات اشتراک تست"}
+        </Button>
+      </div>
     </div>
   );
 }

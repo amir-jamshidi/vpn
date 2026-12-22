@@ -18,15 +18,19 @@ func CreateSubscription(ctx context.Context, db SubscriptionDB, req models.Subsc
 	if err != nil {
 		return models.Subscription{}, err
 	}
+	allowedNodes := req.AllowedNodeIDs
+	if allowedNodes == nil {
+		allowedNodes = []uuid.UUID{}
+	}
 	var sub models.Subscription
 	err = db.QueryRow(ctx, `
 		INSERT INTO subscriptions (
-			user_id, plan_id, name, sub_token, data_limit_bytes, traffic_multiplier, expires_at, max_connections, note
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			user_id, plan_id, name, sub_token, data_limit_bytes, traffic_multiplier, expires_at, max_connections, note, allowed_node_ids
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		RETURNING id, user_id, plan_id, name, sub_token, xray_uuid, status,
 		          data_limit_bytes, raw_used_bytes, billed_used_bytes, traffic_multiplier,
 		          expires_at, max_connections, note, created_at, updated_at
-	`, req.UserID, req.PlanID, req.Name, subToken, req.DataLimitBytes, req.TrafficMultiplier, req.ExpiresAt, req.MaxConnections, req.Note).Scan(
+	`, req.UserID, req.PlanID, req.Name, subToken, req.DataLimitBytes, req.TrafficMultiplier, req.ExpiresAt, req.MaxConnections, req.Note, allowedNodes).Scan(
 		&sub.ID, &sub.UserID, &sub.PlanID, &sub.Name, &sub.SubToken, &sub.XrayUUID, &sub.Status,
 		&sub.DataLimitBytes, &sub.RawUsedBytes, &sub.BilledUsedBytes, &sub.TrafficMultiplier,
 		&sub.ExpiresAt, &sub.MaxConnections, &sub.Note, &sub.CreatedAt, &sub.UpdatedAt,

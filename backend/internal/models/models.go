@@ -143,8 +143,9 @@ type Subscription struct {
 	MaxConnections    int        `json:"max_connections"`
 	LastOnlineAt      *time.Time `json:"last_online_at"`
 	OnlineIPCount     int        `json:"online_ip_count"`
-	IranDirect        bool       `json:"iran_direct"`
-	Note              string     `json:"note"`
+	IranDirect        bool        `json:"iran_direct"`
+	AllowedNodeIDs    []uuid.UUID `json:"allowed_node_ids,omitempty"`
+	Note              string      `json:"note"`
 	SubURL            string     `json:"sub_url,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
