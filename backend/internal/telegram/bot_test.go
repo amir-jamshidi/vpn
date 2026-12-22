@@ -63,7 +63,7 @@ func TestStore(t *testing.T) {
 	if err = db.RunMigrations(ctx, "../../migrations"); err != nil {
 		t.Fatal(err)
 	}
-	b := bot{owner: 1, testers: map[int64]bool{1: true, 2: true, 3: true}, username: "test", vpn: services.NewVPNService(db, nil, &config.Config{PublicSubBaseURL: "https://example.org"})}
+	b := bot{owner: 1, username: "test", vpn: services.NewVPNService(db, nil, &config.Config{PublicSubBaseURL: "https://example.org"})}
 	var adds, sends atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

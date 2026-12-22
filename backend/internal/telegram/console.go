@@ -155,7 +155,6 @@ var sections = map[string]string{
   ELSE 'pending'
  END AS status_code,
  CASE
-  WHEN o.test_confirmed_at IS NOT NULL AND o.payment_method='test' THEN 'تأیید آزمایشی'
   WHEN o.status='approved' OR o.test_confirmed_at IS NOT NULL THEN 'تأیید شده'
   WHEN o.status='submitted' THEN 'در انتظار تأیید'
   WHEN o.status='rejected' THEN 'رد شده'

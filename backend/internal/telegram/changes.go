@@ -103,22 +103,30 @@ func (c *chat) apply(op change) {
 			c.exec("UPDATE bot_cards SET enabled=$1 WHERE id=$2", enabled, id)
 			break
 		}
-		if len(fields) < 2 || len(fields[0]) != 16 || strings.Trim(fields[0], "0123456789") != "" || utf8.RuneCountInString(op.Value) > 70 {
-			c.invalid()
+		cardNum, holder := parseCardInput(op.Value)
+		if cardNum == "" || holder == "" || utf8.RuneCountInString(holder) > 80 {
+			if c.webActor != uuid.Nil {
+				c.invalid()
+			} else {
+				c.say("❌ فرمت کارت صحیح نیست. لطفاً شماره کارت ۱۶ رقمی و نام صاحب کارت را وارد کنید.\nمثال:\n6037991234567890 علی رضایی", adminHome)
+			}
 			return
 		}
 		var exists bool
-		c.one("SELECT EXISTS(SELECT FROM bot_cards WHERE number=$1 AND id<>$2)", fields[0], id)(&exists)
+		c.one("SELECT EXISTS(SELECT FROM bot_cards WHERE number=$1 AND id<>$2)", cardNum, id)(&exists)
 		if exists {
-			c.invalid()
+			if c.webActor != uuid.Nil {
+				c.invalid()
+			} else {
+				c.say("❌ این شماره کارت قبلاً ثبت شده است.", adminHome)
+			}
 			return
 		}
-		holder := strings.Join(fields[1:], " ")
 		if id == 0 {
-			c.exec("INSERT INTO bot_cards(number,holder) VALUES($1,$2)", fields[0], holder)
+			c.exec("INSERT INTO bot_cards(number,holder) VALUES($1,$2)", cardNum, holder)
 		} else {
-			c.exec("UPDATE bot_orders SET cancelled=true WHERE card=$1 AND test_confirmed_at IS NULL", id)
-			c.exec("UPDATE bot_cards SET number=$1,holder=$2 WHERE id=$3", fields[0], holder, id)
+			c.exec("UPDATE bot_orders SET cancelled=true, status='cancelled' WHERE card=$1 AND status='pending'", id)
+			c.exec("UPDATE bot_cards SET number=$1,holder=$2 WHERE id=$3", cardNum, holder, id)
 		}
 	case "discount":
 		if n < 1 || n > 99 {
@@ -255,4 +263,35 @@ func (c *chat) apply(op change) {
 	}
 	c.exec("INSERT INTO bot_audit(actor,action) VALUES($1,$2)", c.id, op.Kind+":"+op.Target)
 	c.say("✅ عملیات انجام شد.", adminHome)
+}
+
+// parseCardInput extracts a 16-digit card number (ignoring spaces, dashes, Persian/Arabic digits)
+// and returns the normalized 16-digit card number and trimmed card holder name.
+func parseCardInput(raw string) (string, string) {
+	s := strings.TrimSpace(digits(raw))
+	var num strings.Builder
+	var rest strings.Builder
+	collecting := true
+	for _, r := range s {
+		if collecting && r >= '0' && r <= '9' {
+			num.WriteRune(r)
+			if num.Len() == 16 {
+				collecting = false
+			}
+			continue
+		}
+		if collecting && (r == ' ' || r == '-' || r == '_' || r == 'ـ' || r == '—' || r == '\t' || r == '\n' || r == '\r') {
+			continue
+		}
+		if collecting && num.Len() > 0 {
+			collecting = false
+		}
+		rest.WriteRune(r)
+	}
+	if num.Len() != 16 {
+		return "", ""
+	}
+	holder := strings.TrimSpace(strings.TrimLeft(rest.String(), "-_ـ—:•| \t\n\r"))
+	holder = strings.Join(strings.Fields(holder), " ")
+	return num.String(), holder
 }

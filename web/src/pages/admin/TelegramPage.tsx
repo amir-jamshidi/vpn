@@ -296,7 +296,6 @@ const orderStatusVariant: Record<string, "success" | "warning" | "danger" | "sec
 const paymentMethodLabel: Record<string, string> = {
   card: "کارت‌به‌کارت",
   wallet: "کیف پول",
-  test: "آزمایشی",
 };
 
 const rowCls = "flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] py-4 last:border-0";
@@ -361,7 +360,6 @@ export function TelegramPage() {
   const data = query.data;
   const s = data.summary;
   const paused = !s.enabled || !s.online;
-  const isTest = s.payment_mode === "test";
 
   const openForm = (title: string, kind: string, fields: Field[], target?: string, note?: string) =>
     setFormAction({ title, kind, fields, target, note });
@@ -386,9 +384,7 @@ export function TelegramPage() {
               <Send className="h-5 w-5 text-sky-400" />
               ربات تلگرام
             </h1>
-            <Badge variant={isTest ? "warning" : "success"}>
-              {isTest ? "حالت آزمایشی (Test)" : "حالت عملیاتی (کارت‌به‌کارت + کیف پول)"}
-            </Badge>
+            <Badge variant="success">کارت‌به‌کارت + کیف پول</Badge>
           </div>
           <p className="text-xs text-zinc-400">
             مدیریت فروش، تأیید رسیدهای واریزی، کیف پول، کاربران و هشدارهای خودکار ربات
@@ -994,9 +990,7 @@ export function TelegramPage() {
           <>
             <div className={rowCls}>
               <span className="text-xs text-zinc-400">
-                {isTest
-                  ? "حالت آزمایشی فعال است — فقط از شماره کارت ساختگی استفاده کنید."
-                  : "کارت‌های فعال به صورت چرخشی (Round-Robin) به کاربران نمایش داده می‌شوند."}
+                کارت‌های فعال به صورت چرخشی (Round-Robin) به کاربران نمایش داده می‌شوند.
               </span>
               <Button size="sm" onClick={() => openForm("افزودن کارت بانکی", "card", cardFields())}>
                 <Plus className="h-4 w-4" />

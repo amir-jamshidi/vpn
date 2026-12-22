@@ -43,11 +43,7 @@ func (c *chat) manage(a []string, old string) {
 		if c.id == c.owner {
 			bs = append(bs, btn("مدیران", "aadmins"))
 		}
-		title := "مدیریت ربات اطلس"
-		if c.isTestMode() {
-			title = "مدیریت ربات آزمایشی"
-		}
-		c.say(title, append(bs, home)...)
+		c.say("مدیریت ربات اطلس", append(bs, home)...)
 	case "astats":
 		var users, active, orders, amount, rewards, failed, pending, review int64
 		c.one(`SELECT (SELECT count(*) FROM bot_accounts),(SELECT count(*) FROM subscriptions s JOIN bot_accounts b USING(user_id) JOIN users u ON u.id=s.user_id WHERE status='active' AND NOT is_banned),
@@ -135,7 +131,7 @@ func (c *chat) manage(a []string, old string) {
 	case "aask":
 		prompts := map[string]string{
 			"plan":      "مدت به روز و حجم کل به گیگابایت را با فاصله وارد کنید. نمونه: ۴۵ ۸۰",
-			"card":      "شماره کارت آزمایشی ۱۶ رقمی و سپس نام صاحب کارت را با فاصله وارد کنید. از مشخصات واقعی استفاده نکنید.",
+			"card":      "شماره کارت ۱۶ رقمی و سپس نام صاحب کارت را وارد کنید.\nمثال:\n6037991234567890 علی رضایی",
 			"find":      "شناسه عددی یا نام کاربری تلگرام را وارد کنید.",
 			"rate":      "قیمت هر گیگابایت به تومان را وارد کنید.",
 			"reward":    "پاداش دعوت به گیگابایت را وارد کنید.",
@@ -205,7 +201,7 @@ func (c *chat) directory(kind string, page int64) {
 		head = []button{btn("افزودن طرح", "aask:plan"), toggle(c.custom, "custom", "")}
 		title += " • اشتراک دلخواه"
 	case "acards":
-		title = "کارت‌های آزمایشی"
+		title = "کارت‌های بانکی"
 		q = `SELECT concat(CASE WHEN enabled THEN '🟢 ' ELSE '🔴 ' END,holder,' • ',right(number,4)),'acard:'||id FROM bot_cards ORDER BY id`
 		head = []button{btn("افزودن کارت", "aask:card")}
 	case "ausers":

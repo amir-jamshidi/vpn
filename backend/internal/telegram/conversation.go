@@ -175,10 +175,6 @@ func (b *bot) process(ctx context.Context, u update) error {
 		if !c.admin {
 			c.one("SELECT EXISTS(SELECT FROM bot_admins WHERE telegram_id=$1)", c.id)(&c.admin)
 		}
-		if b.isTestMode() && !c.admin && !b.testers[c.id] {
-			c.say("ربات در مرحلهٔ آزمایشی است. شناسه شما: " + fmt.Sprint(c.id))
-			return c.err
-		}
 		var banned bool
 		c.one(`INSERT INTO users(telegram_id,telegram_username,display_name) VALUES($1,$2,$3)
  ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=excluded.telegram_username, display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE users.display_name END RETURNING id,is_banned,wallet_balance`, p.ID, p.Username, p.Name)(&c.uid, &banned, &c.wallet)
@@ -268,8 +264,6 @@ func (c *chat) route(action string) {
 			return
 		}
 		c.quote(uuid.Nil, parse(a[2]), number(a[1]), n)
-	case "pay":
-		c.confirm(number(a[1]))
 	case "wpay":
 		c.walletPay(number(a[1]))
 	case "receipt":
@@ -277,7 +271,7 @@ func (c *chat) route(action string) {
 	case "submit":
 		c.submitReceipt(number(a[1]))
 	case "cancel":
-		c.exec("UPDATE bot_orders SET cancelled=true, status='cancelled' WHERE id=$1 AND buyer=$2 AND status='pending' AND test_confirmed_at IS NULL", number(a[1]), c.uid)
+		c.exec("UPDATE bot_orders SET cancelled=true, status='cancelled' WHERE id=$1 AND buyer=$2 AND status='pending'", number(a[1]), c.uid)
 		c.say("سفارش لغو شد. به منوی خرید برگشتید.", btn("خرید اشتراک", "buy"), home)
 	case "subs", "renew":
 		prefix := "sub:"
@@ -325,9 +319,7 @@ func (c *chat) route(action string) {
 			bs = append(bs, adminHome)
 		}
 		welcome := "به اطلس خوش آمدید 👋\n"
-		if c.isTestMode() {
-			welcome += "نسخه آزمایشی • پول واقعی واریز نکنید.\n"
-		} else if c.wallet > 0 {
+		if c.wallet > 0 {
 			welcome += "موجودی کیف پول: " + money(c.wallet) + "\n"
 		}
 		welcome += "شناسه شما: " + fmt.Sprint(c.id)

@@ -26,17 +26,9 @@ import (
 )
 
 type bot struct {
-	vpn                               *services.VPNService
-	endpoint, username, support, mode string
-	owner                             int64
-	testers                           map[int64]bool
-}
-
-func (b *bot) isTestMode() bool {
-	if b == nil {
-		return false
-	}
-	return b.mode == "test" || (b.mode == "" && len(b.testers) > 0)
+	vpn                         *services.VPNService
+	endpoint, username, support string
+	owner                       int64
 }
 
 type person struct {
@@ -82,29 +74,13 @@ type delivery struct {
 func Run(ctx context.Context) error {
 	token := os.Getenv("TELEGRAM_BOT_TOKEN")
 	owner, _ := strconv.ParseInt(os.Getenv("TELEGRAM_OWNER_ID"), 10, 64)
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("TELEGRAM_PAYMENT_MODE")))
-	if mode == "" {
-		mode = "card"
-	}
-	if owner <= 0 || token == "" || (mode != "card" && mode != "test") {
-		return errors.New("set TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN and valid TELEGRAM_PAYMENT_MODE (card or test)")
+	if owner <= 0 || token == "" {
+		return errors.New("set TELEGRAM_OWNER_ID and TELEGRAM_BOT_TOKEN")
 	}
 	b := &bot{
 		owner:    owner,
-		mode:     mode,
 		endpoint: "https://api.telegram.org/bot" + token + "/",
-		testers:  map[int64]bool{owner: true},
 		support:  strings.TrimPrefix(os.Getenv("TELEGRAM_SUPPORT_USERNAME"), "@"),
-	}
-	for _, s := range strings.Split(os.Getenv("TELEGRAM_TEST_USER_IDS"), ",") {
-		if strings.TrimSpace(s) == "" {
-			continue
-		}
-		id, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
-		if err != nil || id <= 0 {
-			return errors.New("invalid test user ID")
-		}
-		b.testers[id] = true
 	}
 	cfg := config.Load()
 	cfg.RedisAddr = ""
@@ -137,7 +113,7 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	b.username = me.Username
-	if _, err = lock.Exec(ctx, "UPDATE bot_runtime SET owner_id=$1,username=$2,support=$3,payment_mode=$4", owner, me.Username, b.support, b.mode); err != nil {
+	if _, err = lock.Exec(ctx, "UPDATE bot_runtime SET owner_id=$1,username=$2,support=$3,payment_mode='card'", owner, me.Username, b.support); err != nil {
 		return err
 	}
 	go b.deliver(ctx)

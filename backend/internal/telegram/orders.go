@@ -70,7 +70,7 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 		c.invalid()
 		return
 	}
-	if (c.isTestMode() && !c.testers[c.id]) || days < 1 || days > 90 || g < 1 || g > 300 {
+	if days < 1 || days > 90 || g < 1 || g > 300 {
 		c.invalid()
 		return
 	}
@@ -92,7 +92,7 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 	var num, holder string
 	hasCard := c.one(`UPDATE bot_cards SET last_used=now() WHERE id=(SELECT id FROM bot_cards WHERE enabled ORDER BY last_used NULLS FIRST,id LIMIT 1 FOR UPDATE) RETURNING id,number,holder`)(&card, &num, &holder)
 	amount := price(c.rate, g, c.discount)
-	if !hasCard && (c.isTestMode() || c.wallet < amount) {
+	if !hasCard && c.wallet < amount {
 		c.say("کارت فعالی وجود ندارد. با پشتیبانی تماس بگیرید.", home)
 		return
 	}
@@ -100,16 +100,8 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 	if hasCard {
 		cardArg = card
 	}
-	method := "card"
-	if c.isTestMode() {
-		method = "test"
-	}
 	c.one(`INSERT INTO bot_orders(buyer,plan,renewal,days,gb,rate,discount,discount_version,amount,card,card_number,card_holder,status,payment_method)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending',$13) RETURNING id`, c.uid, pid, rid, days, g, c.rate, c.discount, c.version, amount, cardArg, num, holder, method)(&order)
-	if c.isTestMode() {
-		c.say(fmt.Sprintf("🧪 آزمایشی • پول واقعی واریز نکنید.\n%s • سفارش %s\n%s\nتخفیف: %s٪\nمبلغ: %s\nاعتبار قیمت: ۳۰ دقیقه\nشماره کارت آزمایشی:\n%s\nبه نام: %s", title, fa(order), label(days, g), fa(c.discount), money(amount), num, holder), btn("✅ پرداخت کردم (آزمایشی)", fmt.Sprint("pay:", order)), btn("❌ لغو سفارش", fmt.Sprint("cancel:", order)), home)
-		return
-	}
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending','card') RETURNING id`, c.uid, pid, rid, days, g, c.rate, c.discount, c.version, amount, cardArg, num, holder)(&order)
 	var bs []button
 	if c.wallet >= amount {
 		bs = append(bs, btn("💰 پرداخت آنی از کیف پول ("+money(c.wallet)+")", fmt.Sprint("wpay:", order)))
@@ -127,10 +119,6 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 }
 
 func (c *chat) askReceipt(id int64) {
-	if c.isTestMode() {
-		c.invalid()
-		return
-	}
 	var valid bool
 	if !c.one(`SELECT status='pending' AND NOT cancelled AND created_at>now()-interval '30 minutes' FROM bot_orders WHERE id=$1 AND buyer=$2`, id, c.uid)(&valid) || !valid {
 		c.say("این سفارش دیگر معتبر نیست. لطفاً دوباره ثبت کنید.", btn("🛒 خرید اشتراک", "buy"), home)
@@ -211,10 +199,6 @@ func (c *chat) submitReceipt(id int64) {
 }
 
 func (c *chat) walletPay(id int64) {
-	if c.isTestMode() {
-		c.invalid()
-		return
-	}
 	var amount, discount, version int64
 	var plan *uuid.UUID
 	var valid bool
@@ -240,38 +224,6 @@ func (c *chat) walletPay(id int64) {
 		return
 	}
 	c.say("✅ پرداخت از کیف پول با موفقیت انجام شد. اشتراک شما فعال است.")
-	c.subscription(subID, "sub")
-}
-
-func (c *chat) confirm(id int64) {
-	if !c.isTestMode() || !c.testers[c.id] {
-		c.invalid()
-		return
-	}
-	var discount, version int64
-	var plan, result *uuid.UUID
-	var valid bool
-	if !c.one(`SELECT discount,discount_version,plan,result,
- NOT cancelled AND created_at>now()-interval '30 minutes'
- AND EXISTS(SELECT FROM bot_cards WHERE id=o.card AND enabled)
- AND (plan IS NULL OR EXISTS(SELECT FROM plans WHERE id=o.plan AND bot_visible AND is_active AND duration_days=o.days AND data_limit_bytes=o.gb*1073741824::bigint))
- FROM bot_orders o WHERE id=$1 AND buyer=$2 FOR UPDATE`, id, c.uid)(&discount, &version, &plan, &result, &valid) {
-		c.invalid()
-		return
-	}
-	if result != nil {
-		c.subscription(*result, "sub")
-		return
-	}
-	if !valid || version != c.version || discount != c.discount || plan == nil && !c.custom || c.base == "" {
-		c.say("سفارش دیگر معتبر نیست. دوباره انتخاب کنید.", home)
-		return
-	}
-	subID, ok := c.fulfillOrder(id, "test", nil, nil)
-	if !ok {
-		return
-	}
-	c.say("✅ سفارش آزمایشی ثبت شد. همگام‌سازی سرورها در صف است.")
 	c.subscription(subID, "sub")
 }
 
@@ -430,11 +382,7 @@ func (c *chat) history(page int64) {
 		c.err = err
 		return
 	}
-	header := "💳 سوابق پرداخت"
-	if c.isTestMode() {
-		header = "💳 پرداخت‌های آزمایشی (تأیید کاربر، بدون بررسی بانکی)"
-	}
-	lines := []string{header}
+	lines := []string{"💳 سوابق پرداخت"}
 	var bs []button
 	for rows.Next() {
 		if len(lines) > 10 {
