@@ -1312,7 +1312,7 @@ export function TelegramPage() {
                                 kind: "reset_trial",
                                 target: u.id,
                                 title: `ریست اشتراک تست برای ${u.name || u.id}`,
-                                description: "با این کار کاربر می‌تواند یک بار دیگر اشتراک تست رایگان FULL W دریافت کند.",
+                                description: "با این کار کاربر می‌تواند یک بار دیگر اشتراک تست رایگان دریافت کند.",
                                 confirmLabel: "ریست کن",
                                 tone: "info",
                               })
@@ -1578,7 +1578,7 @@ function TrialSettingsBlock({
         <div className="flex items-start gap-2.5">
           <Zap className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
           <div>
-            <div className="font-semibold text-zinc-100">اشتراک تست رایگان (⚡ FULL W)</div>
+            <div className="font-semibold text-zinc-100">اشتراک تست رایگان</div>
             <p className="text-xs text-zinc-400">
               هر کاربر فقط یک بار می‌تواند اشتراک تست دریافت کند. مدت، حجم، تعداد دستگاه و سرورهای مجاز را اینجا تنظیم کنید.
             </p>

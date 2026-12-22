@@ -79,7 +79,7 @@ const (
 	kbHistory  = "💳 سوابق پرداخت"
 	kbHelp     = "📖 راهنمای اتصال"
 	kbSupport  = "💬 پشتیبانی"
-	kbTrial    = "⚡ اشتراک تست FULL W"
+	kbTrial    = "⚡ دریافت اشتراک تست رایگان"
 	kbAdmin    = "👑 پنل مدیریت"
 )
 

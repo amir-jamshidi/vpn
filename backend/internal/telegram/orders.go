@@ -604,7 +604,7 @@ func (c *chat) claimTrial() {
 		return
 	}
 	if claimedAt != nil {
-		c.say("⚡ تو قبلاً از اشتراک تست رایگان FULL W استفاده کردی!\n\nهر کاربر فقط یک بار می‌تونه اشتراک تست بگیره. اگه از سرعت و کیفیتش راضی بودی، همین الان می‌تونی اشتراک اصلیت رو با هر حجم و مدتی که دوست داری تهیه کنی 👇", btn("🟢 خرید اشتراک اصلی", "buy"), btn("🔵 اشتراک‌های من", "subs"), home)
+		c.say("⚡ تو قبلاً از اشتراک تست رایگان استفاده کردی!\n\nهر کاربر فقط یک بار می‌تونه اشتراک تست بگیره. اگه از سرعت و کیفیتش راضی بودی، همین الان می‌تونی اشتراک اصلیت رو با هر حجم و مدتی که دوست داری تهیه کنی 👇", btn("🟢 خرید اشتراک اصلی", "buy"), btn("🔵 اشتراک‌های من", "subs"), home)
 		return
 	}
 	var allowedNodes []uuid.UUID
@@ -617,13 +617,13 @@ func (c *chat) claimTrial() {
 	limitBytes := c.trial.MB * 1024 * 1024
 	sub, err := services.CreateSubscription(c.ctx, c.tx, models.Subscription{
 		UserID:            c.uid,
-		Name:              "⚡ تست FULL W",
+		Name:              "⚡ اشتراک تست",
 		DataLimitBytes:    limitBytes,
 		TrafficMultiplier: 1,
 		MaxConnections:    c.trial.MaxConnections,
 		ExpiresAt:         &expiry,
 		AllowedNodeIDs:    allowedNodes,
-		Note:              "اشتراک تست رایگان FULL W",
+		Note:              "اشتراک تست رایگان",
 	})
 	if err != nil {
 		c.err = err
@@ -640,6 +640,6 @@ func (c *chat) claimTrial() {
 	if c.trial.Hours >= 24 && c.trial.Hours%24 == 0 {
 		durLabel = fmt.Sprintf("%s روز", fa(c.trial.Hours/24))
 	}
-	c.say(fmt.Sprintf("⚡ اشتراک تست رایگان FULL W برای تو فعال شد! 🎉\n\n⏳ مدت اعتبار: %s\n📊 حجم هدیه تست: %s\n📱 حداکثر دستگاه همزمان: %s\n\nسرعت و پایداری رو تست کن و هر زمان آماده بودی اشتراک اصلیت رو بگیر 👇", durLabel, volLabel, fa(c.trial.MaxConnections)))
+	c.say(fmt.Sprintf("⚡ اشتراک تست رایگان برای تو فعال شد! 🎉\n\n⏳ مدت اعتبار: %s\n📊 حجم هدیه تست: %s\n📱 حداکثر دستگاه همزمان: %s\n\nسرعت و پایداری رو تست کن و هر زمان آماده بودی اشتراک اصلیت رو بگیر 👇", durLabel, volLabel, fa(c.trial.MaxConnections)))
 	c.subscription(sub.ID, "sub")
 }
