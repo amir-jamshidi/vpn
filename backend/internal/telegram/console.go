@@ -143,7 +143,7 @@ var sections = map[string]string{
 	"plans":  `SELECT id,duration_days AS days,data_limit_bytes/1073741824 AS gb,is_active AS enabled FROM plans WHERE bot_visible ORDER BY days,gb,id`,
 	"cards":  `SELECT id::text,number,holder,enabled FROM bot_cards ORDER BY bot_cards.id`,
 	"admins": `SELECT telegram_id::text AS id FROM bot_admins ORDER BY telegram_id`,
-	"orders": `SELECT o.id::text,u.telegram_id::text AS customer,u.display_name AS customer_name,coalesce(u.telegram_username,'') AS customer_username,
+	"orders": `SELECT o.id::text,coalesce(NULLIF(o.order_code,''),o.id::text) AS code,u.telegram_id::text AS customer,u.display_name AS customer_name,coalesce(u.telegram_username,'') AS customer_username,
  o.days,o.gb,o.amount,o.created_at AS ordered,o.renewal IS NOT NULL AS renewal,o.order_kind,
  o.payment_method,o.receipt_text,o.receipt_file_id<>'' AS has_receipt_photo,o.reject_reason,
  coalesce(NULLIF(o.card_number,''),(SELECT number FROM bot_cards WHERE id=o.card),'') AS card_number,
@@ -350,6 +350,7 @@ func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]a
 		SELECT to_jsonb(t) FROM (
 			SELECT
 				o.id::text,
+				coalesce(NULLIF(o.order_code, ''), o.id::text) AS code,
 				u.telegram_id::text AS customer,
 				u.display_name AS customer_name,
 				coalesce(u.telegram_username, '') AS customer_username,

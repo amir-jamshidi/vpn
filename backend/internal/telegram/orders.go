@@ -1,8 +1,10 @@
 package telegram
 
 import (
+	"crypto/rand"
 	"fmt"
 	"html"
+	"math/big"
 	"strings"
 	"time"
 
@@ -10,6 +12,14 @@ import (
 	"github.com/atlasvpn/backend/internal/services"
 	"github.com/google/uuid"
 )
+
+func newOrderCode() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(900000))
+	if err != nil {
+		return fmt.Sprintf("%06d", (time.Now().UnixNano()%900000)+100000)
+	}
+	return fmt.Sprintf("%06d", n.Int64()+100000)
+}
 
 type activeCard struct {
 	ID     int64
@@ -167,8 +177,9 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 		c.exec("UPDATE bot_cards SET last_used=now() WHERE id=$1", cards[0].ID)
 	}
 	var order int64
-	c.one(`INSERT INTO bot_orders(buyer,plan,renewal,days,gb,rate,discount,discount_version,amount,card,card_number,card_holder,status,payment_method,order_kind)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending','card','subscription') RETURNING id`, c.uid, pid, rid, days, g, c.rate, c.discount, c.version, amount, cardArg, num, holder)(&order)
+	orderCode := newOrderCode()
+	c.one(`INSERT INTO bot_orders(buyer,plan,renewal,days,gb,rate,discount,discount_version,amount,card,card_number,card_holder,status,payment_method,order_kind,order_code)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending','card','subscription',$13) RETURNING id`, c.uid, pid, rid, days, g, c.rate, c.discount, c.version, amount, cardArg, num, holder, orderCode)(&order)
 	var rows [][]button
 	if c.wallet >= amount {
 		rows = append(rows, []button{btn("💰 پرداخت آنی از کیف پول ("+money(c.wallet)+")", fmt.Sprint("wpay:", order))})
@@ -176,11 +187,11 @@ func (c *chat) quote(plan, target uuid.UUID, days, g int64) {
 	var text string
 	if hasCard {
 		cardsText, copyRows := formatCardHTML(cards, amount)
-		text = fmt.Sprintf("🧾 پیش‌فاکتور %s • سفارش #%s\n\n📦 پلن انتخابی: %s\n🎟 تخفیف اعمال‌شده: %s٪\n💰 مبلغ قابل پرداخت (با کلیک کپی می‌شه): <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه%s\n\n📌 راهنمای پرداخت:\nمبلغ بالا رو به شماره کارت واریز کن، بعد روی دکمه «📤 ارسال رسید پرداخت» بزن و عکس فیش یا کد پیگیری رو بفرست تا بلافاصله بررسی و اشتراکت فعال بشه.", html.EscapeString(title), fa(order), label(days, g), fa(c.discount), amount, money(amount), cardsText)
+		text = fmt.Sprintf("🧾 پیش‌فاکتور %s • سفارش #%s\n\n📦 پلن انتخابی: %s\n🎟 تخفیف اعمال‌شده: %s٪\n💰 مبلغ قابل پرداخت (با کلیک کپی می‌شه): <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه%s\n\n📌 راهنمای پرداخت:\nمبلغ بالا رو به شماره کارت واریز کن، بعد روی دکمه «📤 ارسال رسید پرداخت» بزن و عکس فیش یا کد پیگیری رو بفرست تا بلافاصله بررسی و اشتراکت فعال بشه.", html.EscapeString(title), fa(orderCode), label(days, g), fa(c.discount), amount, money(amount), cardsText)
 		rows = append(rows, copyRows...)
 		rows = append(rows, []button{btn("📤 ارسال رسید پرداخت", fmt.Sprint("receipt:", order))})
 	} else {
-		text = fmt.Sprintf("🧾 پیش‌فاکتور %s • سفارش #%s\n\n📦 پلن انتخابی: %s\n🎟 تخفیف اعمال‌شده: %s٪\n💰 مبلغ قابل پرداخت: <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه\n\nمی‌تونی با موجودی کیف پولت همین الان و به صورت آنی پرداخت کنی 👇", html.EscapeString(title), fa(order), label(days, g), fa(c.discount), amount, money(amount))
+		text = fmt.Sprintf("🧾 پیش‌فاکتور %s • سفارش #%s\n\n📦 پلن انتخابی: %s\n🎟 تخفیف اعمال‌شده: %s٪\n💰 مبلغ قابل پرداخت: <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه\n\nمی‌تونی با موجودی کیف پولت همین الان و به صورت آنی پرداخت کنی 👇", html.EscapeString(title), fa(orderCode), label(days, g), fa(c.discount), amount, money(amount))
 	}
 	rows = append(rows, []button{btn("❌ لغو سفارش", fmt.Sprint("cancel:", order)), home})
 	c.sayHTMLRows(text, rows...)
@@ -211,10 +222,11 @@ func (c *chat) topupQuote(amount int64) {
 	}
 	c.exec("UPDATE bot_cards SET last_used=now() WHERE id=$1", cards[0].ID)
 	var order int64
-	c.one(`INSERT INTO bot_orders(buyer,days,gb,rate,discount,discount_version,amount,card,card_number,card_holder,status,payment_method,order_kind)
- VALUES($1,0,0,$2,0,$3,$4,$5,$6,$7,'pending','card','topup') RETURNING id`, c.uid, c.rate, c.version, amount, cards[0].ID, cards[0].Number, cards[0].Holder)(&order)
+	orderCode := newOrderCode()
+	c.one(`INSERT INTO bot_orders(buyer,days,gb,rate,discount,discount_version,amount,card,card_number,card_holder,status,payment_method,order_kind,order_code)
+ VALUES($1,0,0,$2,0,$3,$4,$5,$6,$7,'pending','card','topup',$8) RETURNING id`, c.uid, c.rate, c.version, amount, cards[0].ID, cards[0].Number, cards[0].Holder, orderCode)(&order)
 	cardsText, copyRows := formatCardHTML(cards, amount)
-	text := fmt.Sprintf("💳 پیش‌فاکتور شارژ کیف پول • سفارش #%s\n\n💰 مبلغ شارژ (با کلیک کپی می‌شه): <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه%s\n\n📌 راهنمای پرداخت:\nمبلغ بالا رو به شماره کارت واریز کن، بعد روی دکمه «📤 ارسال رسید پرداخت» بزن و عکس فیش یا کد پیگیری رو بفرست تا به محض تأیید، موجودی کیف پولت شارژ بشه.", fa(order), amount, money(amount), cardsText)
+	text := fmt.Sprintf("💳 پیش‌فاکتور شارژ کیف پول • سفارش #%s\n\n💰 مبلغ شارژ (با کلیک کپی می‌شه): <code>%d</code> تومان (%s)\n⏳ اعتبار این فاکتور: ۳۰ دقیقه%s\n\n📌 راهنمای پرداخت:\nمبلغ بالا رو به شماره کارت واریز کن، بعد روی دکمه «📤 ارسال رسید پرداخت» بزن و عکس فیش یا کد پیگیری رو بفرست تا به محض تأیید، موجودی کیف پولت شارژ بشه.", fa(orderCode), amount, money(amount), cardsText)
 	rows := append(copyRows,
 		[]button{btn("📤 ارسال رسید پرداخت", fmt.Sprint("receipt:", order))},
 		[]button{btn("❌ لغو سفارش", fmt.Sprint("cancel:", order)), home},
@@ -262,13 +274,13 @@ func (c *chat) submitReceipt(id int64) {
 	var days, g, amount, discount, version int64
 	var plan, renew *uuid.UUID
 	var valid bool
-	var cardInfo, orderKind string
-	if !c.one(`SELECT o.days,o.gb,o.amount,o.discount,o.discount_version,o.plan,o.renewal,o.order_kind,
+	var cardInfo, orderKind, orderCode string
+	if !c.one(`SELECT o.days,o.gb,o.amount,o.discount,o.discount_version,o.plan,o.renewal,o.order_kind,coalesce(NULLIF(o.order_code,''),o.id::text),
  o.status='pending' AND NOT o.cancelled AND o.created_at>now()-interval '30 minutes'
  AND EXISTS(SELECT FROM bot_cards WHERE id=o.card AND enabled)
  AND (o.order_kind='topup' OR o.plan IS NULL OR EXISTS(SELECT FROM plans WHERE id=o.plan AND bot_visible AND is_active AND duration_days=o.days AND data_limit_bytes=o.gb*1073741824::bigint)),
  coalesce(NULLIF(o.card_holder,'')||' ('||right(NULLIF(o.card_number,''),4)||')', (SELECT holder||' ('||right(number,4)||')' FROM bot_cards WHERE id=o.card), '')
- FROM bot_orders o WHERE o.id=$1 AND o.buyer=$2 FOR UPDATE`, id, c.uid)(&days, &g, &amount, &discount, &version, &plan, &renew, &orderKind, &valid, &cardInfo) {
+ FROM bot_orders o WHERE o.id=$1 AND o.buyer=$2 FOR UPDATE`, id, c.uid)(&days, &g, &amount, &discount, &version, &plan, &renew, &orderKind, &orderCode, &valid, &cardInfo) {
 		c.invalid()
 		return
 	}
@@ -282,9 +294,9 @@ func (c *chat) submitReceipt(id int64) {
 	}
 	c.exec(`UPDATE bot_orders SET status='submitted', receipt_file_id=$1, receipt_text=$2, submitted_at=now() WHERE id=$3`, c.photoFileID, receiptText, id)
 	if orderKind == "topup" {
-		c.say(fmt.Sprintf("✅ رسید شارژ کیف پول (سفارش #%s) با موفقیت ثبت شد!\n\nهمکارامون همین الان بررسیش می‌کنن و به محض تأیید، مبلغ %s به کیف پولت اضافه می‌شه 🙏💙", fa(id), money(amount)), home)
+		c.say(fmt.Sprintf("✅ رسید شارژ کیف پول (سفارش #%s) با موفقیت ثبت شد!\n\nهمکارامون همین الان بررسیش می‌کنن و به محض تأیید، مبلغ %s به کیف پولت اضافه می‌شه 🙏💙", fa(orderCode), money(amount)), home)
 	} else {
-		c.say(fmt.Sprintf("✅ رسید سفارش #%s با موفقیت ثبت شد!\n\nهمکارامون همین الان رسیدت رو بررسی می‌کنن؛ به محض تأیید، اشتراکت به صورت خودکار فعال می‌شه و لینک اتصال + کد QR همینجا برات ارسال می‌شه.\nممنون از صبوری و اعتمادت 🙏💙", fa(id)), home)
+		c.say(fmt.Sprintf("✅ رسید سفارش #%s با موفقیت ثبت شد!\n\nهمکارامون همین الان رسیدت رو بررسی می‌کنن؛ به محض تأیید، اشتراکت به صورت خودکار فعال می‌شه و لینک اتصال + کد QR همینجا برات ارسال می‌شه.\nممنون از صبوری و اعتمادت 🙏💙", fa(orderCode)), home)
 	}
 
 	// Notify owner and all bot admins
@@ -302,7 +314,7 @@ func (c *chat) submitReceipt(id int64) {
 	if buyerUser != "" {
 		userLine += " @" + buyerUser
 	}
-	caption := fmt.Sprintf("📥 رسید پرداخت جدید • سفارش #%s\nنوع: %s\nکاربر: %s\nشرح: %s\nمبلغ: %s\nکارت: %s", fa(id), typ, userLine, planLine, money(amount), cardInfo)
+	caption := fmt.Sprintf("📥 رسید پرداخت جدید • سفارش #%s\nنوع: %s\nکاربر: %s\nشرح: %s\nمبلغ: %s\nکارت: %s", fa(orderCode), typ, userLine, planLine, money(amount), cardInfo)
 	if receiptText != "" {
 		caption += "\nتوضیح کاربر: " + receiptText
 	}
@@ -369,9 +381,9 @@ func (c *chat) fulfillOrder(id int64, method string, reviewerTG *int64, reviewer
 	var buyerTG int64
 	var days, g, amount int64
 	var plan, renew, result *uuid.UUID
-	var status, orderKind string
-	if !c.one(`SELECT o.buyer, u.telegram_id, o.days, o.gb, o.amount, o.plan, o.renewal, o.result, o.status, o.order_kind
- FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.id=$1 FOR UPDATE OF o`, id)(&buyer, &buyerTG, &days, &g, &amount, &plan, &renew, &result, &status, &orderKind) {
+	var status, orderKind, orderCode string
+	if !c.one(`SELECT o.buyer, u.telegram_id, o.days, o.gb, o.amount, o.plan, o.renewal, o.result, o.status, o.order_kind, coalesce(NULLIF(o.order_code,''),o.id::text)
+ FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.id=$1 FOR UPDATE OF o`, id)(&buyer, &buyerTG, &days, &g, &amount, &plan, &renew, &result, &status, &orderKind, &orderCode) {
 		c.invalid()
 		return uuid.Nil, false
 	}
@@ -385,10 +397,10 @@ func (c *chat) fulfillOrder(id int64, method string, reviewerTG *int64, reviewer
 		var newBal int64
 		c.one("UPDATE users SET wallet_balance=wallet_balance+$1, updated_at=now() WHERE id=$2 RETURNING wallet_balance", amount, buyer)(&newBal)
 		c.exec("UPDATE bot_orders SET status='approved', payment_method='card', reviewed_at=now(), reviewed_by_tg=$1, reviewed_by_web=$2 WHERE id=$3", reviewerTG, reviewerWeb, id)
-		c.exec(`INSERT INTO transactions(user_id,type,amount,balance_after,reference_id,note) VALUES($1,'deposit',$2,$3,$4,'شارژ کیف پول (کارت‌به‌کارت تأییدشده)')`, buyer, amount, newBal, fmt.Sprint("topup:", id))
+		c.exec(`INSERT INTO transactions(user_id,type,amount,balance_after,reference_id,note) VALUES($1,'deposit',$2,$3,$4,'شارژ کیف پول (کارت‌به‌کارت تأییدشده)')`, buyer, amount, newBal, fmt.Sprint("topup:", orderCode))
 		if buyerTG > 0 {
 			c.queue(buyerTG, delivery{
-				Text:    fmt.Sprintf("🎉 شارژ کیف پولت تأیید شد! (سفارش #%s)\n\n➕ مبلغ شارژ: %s\n💰 موجودی فعلی کیف پول: %s\n\nالان می‌تونی به صورت آنی از کیف پولت اشتراک بخری یا تمدید کنی 🚀", fa(id), money(amount), money(newBal)),
+				Text:    fmt.Sprintf("🎉 شارژ کیف پولت تأیید شد! (سفارش #%s)\n\n➕ مبلغ شارژ: %s\n💰 موجودی فعلی کیف پول: %s\n\nالان می‌تونی به صورت آنی از کیف پولت اشتراک بخری یا تمدید کنی 🚀", fa(orderCode), money(amount), money(newBal)),
 				Buttons: []button{btn("🟢 خرید اشتراک", "buy"), home},
 			})
 		}
@@ -418,7 +430,7 @@ func (c *chat) fulfillOrder(id int64, method string, reviewerTG *int64, reviewer
 		sub, c.err = services.CreateSubscription(c.ctx, c.tx, models.Subscription{
 			UserID:            buyer,
 			PlanID:            plan,
-			Name:              label(days, g) + " #" + fa(id),
+			Name:              label(days, g) + " #" + fa(orderCode),
 			DataLimitBytes:    (g + pending) * gb,
 			TrafficMultiplier: 1,
 			MaxConnections:    2,
@@ -459,7 +471,7 @@ func (c *chat) fulfillOrder(id int64, method string, reviewerTG *int64, reviewer
 		key := compact(sub.ID)
 		bs := []button{btn("📦 مشاهده اشتراک و دریافت لینک", "sub:"+key), home}
 		c.queue(buyerTG, delivery{
-			Text:    fmt.Sprintf("🎉 خبر خوب! سفارش #%s تأیید شد و اشتراکت الان فعاله 🚀\n\n📦 پلن: %s\n\nروی دکمه زیر بزن تا لینک اتصال، کد QR و پنل اختصاصی خودت رو ببینی و وصل بشی:", fa(id), label(days, g)),
+			Text:    fmt.Sprintf("🎉 خبر خوب! سفارش #%s تأیید شد و اشتراکت الان فعاله 🚀\n\n📦 پلن: %s\n\nروی دکمه زیر بزن تا لینک اتصال، کد QR و پنل اختصاصی خودت رو ببینی و وصل بشی:", fa(orderCode), label(days, g)),
 			Buttons: bs,
 		})
 	}
@@ -538,7 +550,7 @@ func (c *chat) subscription(id uuid.UUID, action string) {
 	c.sayRows(fmt.Sprintf("📦 %s\n\n📡 وضعیت: %s\n📊 مصرف‌شده: %s از %s گیگابایت\n🔋 باقی‌مانده: %s\n📅 تاریخ انقضا: %s\n\n👇 از دکمه‌های زیر می‌تونی لینک اتصال، کد QR یا تمدید رو انجام بدی:", name, title, fa(fmt.Sprintf("%.2f", float64(used)/float64(gb))), total, remStr, end), rows...)
 }
 func (c *chat) history(page int64) {
-	rows, err := c.tx.Query(c.ctx, `SELECT id,days,gb,amount,coalesce(reviewed_at,test_confirmed_at,created_at),renewal IS NOT NULL,order_kind FROM bot_orders WHERE buyer=$1 AND (status='approved' OR test_confirmed_at IS NOT NULL) ORDER BY id DESC LIMIT 11 OFFSET $2`, c.uid, page*10)
+	rows, err := c.tx.Query(c.ctx, `SELECT coalesce(NULLIF(order_code,''),id::text),days,gb,amount,coalesce(reviewed_at,test_confirmed_at,created_at),renewal IS NOT NULL,order_kind FROM bot_orders WHERE buyer=$1 AND (status='approved' OR test_confirmed_at IS NOT NULL) ORDER BY id DESC LIMIT 11 OFFSET $2`, c.uid, page*10)
 	if err != nil {
 		c.err = err
 		return
@@ -550,22 +562,23 @@ func (c *chat) history(page int64) {
 			bs = append(bs, btn("⬅️ صفحه بعد", fmt.Sprint("history:", page+1)))
 			break
 		}
-		var id, d, g, amount int64
+		var code string
+		var d, g, amount int64
 		var t time.Time
 		var renew bool
 		var kind string
-		if c.err = rows.Scan(&id, &d, &g, &amount, &t, &renew, &kind); c.err != nil {
+		if c.err = rows.Scan(&code, &d, &g, &amount, &t, &renew, &kind); c.err != nil {
 			rows.Close()
 			return
 		}
 		if kind == "topup" {
-			lines = append(lines, fmt.Sprintf("#%s %s • شارژ کیف پول • %s", fa(id), date(t), money(amount)))
+			lines = append(lines, fmt.Sprintf("#%s %s • شارژ کیف پول • %s", fa(code), date(t), money(amount)))
 		} else {
 			typ := "خرید"
 			if renew {
 				typ = "تمدید"
 			}
-			lines = append(lines, fmt.Sprintf("#%s %s • %s • %s • %s", fa(id), date(t), typ, label(d, g), money(amount)))
+			lines = append(lines, fmt.Sprintf("#%s %s • %s • %s • %s", fa(code), date(t), typ, label(d, g), money(amount)))
 		}
 	}
 	rows.Close()

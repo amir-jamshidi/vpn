@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
@@ -28,6 +28,7 @@ import {
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, ConfirmModal, Input, Modal, PageLoader, StatusDot, Switch } from "@/components/ui/primitives";
+import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 import { useToast } from "@/components/ui/toast";
 
 const sections = {
@@ -85,6 +86,7 @@ type Records = {
   };
   orders: {
     id: string;
+    code?: string;
     customer: string;
     customer_name: string;
     customer_username: string;
@@ -129,6 +131,7 @@ type ReportData = {
   by_day: { day: string; orders: number; amount: number }[];
   orders: {
     id: string;
+    code?: string;
     customer: string;
     customer_name: string;
     customer_username: string;
@@ -310,6 +313,7 @@ export function TelegramPage() {
   const [reportTo, setReportTo] = useState(defaultRange.to);
   const [formAction, setFormAction] = useState<FormAction>();
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>();
+  const [receiptOrder, setReceiptOrder] = useState<Records["orders"]>();
   const { toast } = useToast();
   const client = useQueryClient();
 
@@ -546,15 +550,20 @@ export function TelegramPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-zinc-100">
                     {o.order_kind === "topup" ? "شارژ کیف پول" : o.renewal ? "تمدید" : "خرید"}{" "}
-                    <span dir="ltr" className="tabular">#{o.id}</span>
+                    <span dir="ltr" className="tabular">#{o.code || o.id}</span>
                   </span>
                   <Badge variant={orderStatusVariant[o.status_code] ?? "default"}>{o.status}</Badge>
                   <Badge variant="default">{paymentMethodLabel[o.payment_method] || o.payment_method}</Badge>
                   {o.has_receipt_photo && (
-                    <Badge variant="secondary">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-[11px] border-sky-500/30 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
+                      onClick={() => setReceiptOrder(o)}
+                    >
                       <ImageIcon className="h-3 w-3" />
-                      رسید تصویری در تلگرام
-                    </Badge>
+                      مشاهده عکس رسید
+                    </Button>
                   )}
                 </div>
 
@@ -611,9 +620,14 @@ export function TelegramPage() {
                         setConfirmAction({
                           kind: "approve",
                           target: o.id,
-                          title: `تأیید و فعال‌سازی سفارش #${o.id}`,
-                          description: "اشتراک کاربر به صورت خودکار ساخته/تمدید، روی سرورها همگام‌سازی و در تلگرام ارسال می‌شود.",
-                          highlight: `${o.customer_name} (${o.customer}) — ${fa(o.days)} روز • ${fa(o.gb)} گیگابایت — ${money(o.amount)}`,
+                          title: `تأیید و فعال‌سازی سفارش #${o.code || o.id}`,
+                          description:
+                            o.order_kind === "topup"
+                              ? "مبلغ به صورت خودکار به کیف پول کاربر اضافه شده و در تلگرام اطلاع‌رسانی می‌شود."
+                              : "اشتراک کاربر به صورت خودکار ساخته/تمدید، روی سرورها همگام‌سازی و در تلگرام ارسال می‌شود.",
+                          highlight: `${o.customer_name} (${o.customer}) — ${
+                            o.order_kind === "topup" ? "شارژ کیف پول" : `${fa(o.days)} روز • ${fa(o.gb)} گیگابایت`
+                          } — ${money(o.amount)}`,
                           confirmLabel: "تأیید و فعال‌سازی",
                           tone: "success",
                         })
@@ -627,7 +641,7 @@ export function TelegramPage() {
                       variant="destructive"
                       onClick={() =>
                         openForm(
-                          `رد سفارش #${o.id}`,
+                          `رد سفارش #${o.code || o.id}`,
                           "reject",
                           [["دلیل رد سفارش (برای کاربر ارسال می‌شود)", "", "مثلاً: مبلغ واریزی در حساب یافت نشد"]],
                           o.id,
@@ -695,26 +709,14 @@ export function TelegramPage() {
               </div>
 
               <div className="flex flex-wrap items-end gap-2">
-                <label className="space-y-1 text-[11px] text-zinc-400">
-                  <span className="block">از تاریخ (میلادی)</span>
-                  <Input
-                    type="date"
-                    dir="ltr"
-                    value={reportFrom}
-                    onChange={(e) => setReportFrom(e.target.value)}
-                    className="h-9 w-36 text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-[11px] text-zinc-400">
-                  <span className="block">تا تاریخ (میلادی)</span>
-                  <Input
-                    type="date"
-                    dir="ltr"
-                    value={reportTo}
-                    onChange={(e) => setReportTo(e.target.value)}
-                    className="h-9 w-36 text-xs"
-                  />
-                </label>
+                <div className="space-y-1 text-[11px] text-zinc-400">
+                  <span className="block">از تاریخ (شمسی)</span>
+                  <JalaliDatePicker value={reportFrom} onChange={setReportFrom} placeholder="از تاریخ" />
+                </div>
+                <div className="space-y-1 text-[11px] text-zinc-400">
+                  <span className="block">تا تاریخ (شمسی)</span>
+                  <JalaliDatePicker value={reportTo} onChange={setReportTo} placeholder="تا تاریخ" />
+                </div>
                 <Button
                   size="sm"
                   disabled={data.report.orders.length === 0}
@@ -1437,6 +1439,40 @@ export function TelegramPage() {
         </Modal>
       )}
 
+      {/* Receipt Photo Viewer Modal */}
+      {receiptOrder && (
+        <ReceiptModal
+          order={receiptOrder}
+          onClose={() => setReceiptOrder(undefined)}
+          onApprove={() => {
+            const o = receiptOrder;
+            setReceiptOrder(undefined);
+            setConfirmAction({
+              kind: "approve",
+              target: o.id,
+              title: `تأیید و فعال‌سازی سفارش #${o.code || o.id}`,
+              description:
+                o.order_kind === "topup"
+                  ? "مبلغ به صورت خودکار به کیف پول کاربر اضافه شده و در تلگرام اطلاع‌رسانی می‌شود."
+                  : "اشتراک کاربر به صورت خودکار ساخته/تمدید، روی سرورها همگام‌سازی و در تلگرام ارسال می‌شود.",
+              highlight: `${o.customer_name} (${o.customer}) — ${money(o.amount)}`,
+              confirmLabel: "تأیید و فعال‌سازی",
+              tone: "success",
+            });
+          }}
+          onReject={() => {
+            const o = receiptOrder;
+            setReceiptOrder(undefined);
+            openForm(
+              `رد سفارش #${o.code || o.id}`,
+              "reject",
+              [["دلیل رد سفارش (برای کاربر ارسال می‌شود)", "", "مثلاً: مبلغ واریزی در حساب یافت نشد"]],
+              o.id,
+            );
+          }}
+        />
+      )}
+
       {/* Confirm Modal */}
       {confirmAction && (
         <ConfirmModal
@@ -1458,5 +1494,100 @@ export function TelegramPage() {
         />
       )}
     </div>
+  );
+}
+
+function ReceiptModal({
+  order,
+  onClose,
+  onApprove,
+  onReject,
+}: {
+  order: Records["orders"];
+  onClose: () => void;
+  onApprove: () => void;
+  onReject: () => void;
+}) {
+  const [imgUrl, setImgUrl] = useState<string>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | undefined;
+    setImgUrl(undefined);
+    setError(undefined);
+    api
+      .get(`/telegram/receipt/${order.id}`, { responseType: "blob" })
+      .then((res) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(res.data);
+        setImgUrl(objectUrl);
+      })
+      .catch(() => {
+        if (active) setError("دریافت تصویر رسید از تلگرام ممکن نشد.");
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [order.id]);
+
+  return (
+    <Modal open onClose={onClose} title={`تصویر رسید سفارش #${order.code || order.id}`} size="lg">
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-zinc-950/60 px-3.5 py-2.5 text-xs">
+          <div className="space-y-0.5">
+            <div className="font-semibold text-zinc-100">
+              {order.customer_name} <span dir="ltr" className="tabular text-zinc-400">({order.customer})</span>
+            </div>
+            <div className="text-zinc-400">
+              {order.order_kind === "topup" ? "شارژ کیف پول" : `${fa(order.days)} روز • ${fa(order.gb)} گیگابایت`}
+              {order.card_number && ` • کارت ${order.card_holder} (*${order.card_number.slice(-4)})`}
+            </div>
+          </div>
+          <div className="font-bold text-emerald-400 tabular text-sm">{money(order.amount)}</div>
+        </div>
+
+        {order.receipt_text && (
+          <p className="rounded-xl border border-sky-500/20 bg-sky-500/[0.06] px-3.5 py-2 text-xs text-sky-200">
+            توضیح کاربر: {order.receipt_text}
+          </p>
+        )}
+
+        <div className="flex min-h-60 items-center justify-center rounded-xl border border-white/[0.07] bg-black/40 p-2">
+          {error ? (
+            <p className="text-xs text-red-400">{error}</p>
+          ) : imgUrl ? (
+            <a href={imgUrl} target="_blank" rel="noreferrer" className="block max-h-[60vh] overflow-hidden">
+              <img
+                src={imgUrl}
+                alt="رسید پرداخت"
+                className="max-h-[60vh] w-auto rounded-lg object-contain"
+              />
+            </a>
+          ) : (
+            <p className="text-xs text-zinc-400">در حال بارگذاری تصویر رسید از تلگرام...</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <Button size="sm" variant="outline" onClick={onClose}>
+            بستن
+          </Button>
+          {(order.status_code === "submitted" || order.status_code === "pending") && (
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="destructive" onClick={onReject}>
+                <XCircle className="h-3.5 w-3.5" />
+                رد سفارش
+              </Button>
+              <Button size="sm" onClick={onApprove}>
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                تأیید و فعال‌سازی
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }

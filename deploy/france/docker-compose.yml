@@ -41,6 +41,7 @@ services:
       AGENT_CA_CERT: /certs/ca.crt
       AGENT_CLIENT_CERT: /certs/control-plane.crt
       AGENT_CLIENT_KEY: /certs/control-plane.key
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     volumes:
       - ./certs:/certs:ro
 

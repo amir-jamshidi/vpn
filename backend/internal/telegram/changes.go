@@ -192,9 +192,9 @@ func (c *chat) apply(op change) {
 			c.invalid()
 			return
 		}
-		var st string
+		var st, orderCode string
 		var buyerTG int64
-		if !c.one("SELECT o.status, u.telegram_id FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.id=$1 FOR UPDATE OF o", id)(&st, &buyerTG) || (st != "submitted" && st != "pending") {
+		if !c.one("SELECT o.status, u.telegram_id, coalesce(NULLIF(o.order_code,''),o.id::text) FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.id=$1 FOR UPDATE OF o", id)(&st, &buyerTG, &orderCode) || (st != "submitted" && st != "pending") {
 			c.invalid()
 			return
 		}
@@ -214,7 +214,7 @@ func (c *chat) apply(op change) {
 		c.exec("UPDATE bot_orders SET status='rejected', reject_reason=$1, reviewed_at=now(), reviewed_by_tg=$2, reviewed_by_web=$3 WHERE id=$4", reason, revTG, revWeb, id)
 		if buyerTG > 0 {
 			c.queue(buyerTG, delivery{
-				Text:    fmt.Sprintf("❌ متأسفانه سفارش #%s تأیید نشد.\n\n📌 دلیل: %s\n\nاگه فکر می‌کنی اشتباهی شده، خیلی راحت به پشتیبانی پیام بده تا سریع برات بررسی کنیم، یا دوباره ثبت سفارش کن.", fa(id), reason),
+				Text:    fmt.Sprintf("❌ متأسفانه سفارش #%s تأیید نشد.\n\n📌 دلیل: %s\n\nاگه فکر می‌کنی اشتباهی شده، خیلی راحت به پشتیبانی پیام بده تا سریع برات بررسی کنیم، یا دوباره ثبت سفارش کن.", fa(orderCode), reason),
 				Buttons: []button{btn("🟢 ثبت سفارش جدید", "buy"), home},
 			})
 		}

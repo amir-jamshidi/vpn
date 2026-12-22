@@ -97,6 +97,7 @@ func main() {
 			r.Get("/auth/me", h.Me)
 			r.Get("/telegram", h.TelegramConsole)
 			r.Post("/telegram", h.TelegramConsole)
+			r.Get("/telegram/receipt/{id}", h.TelegramReceipt)
 			r.Post("/auth/change-password", h.ChangePassword)
 
 			r.Get("/dashboard/stats", h.DashboardStats)

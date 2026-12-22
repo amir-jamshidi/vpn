@@ -68,7 +68,8 @@ func (c *chat) manage(a []string, old string) {
 	case "aorder":
 		var detail, st string
 		oid := number(a[1])
-		if c.one(`SELECT concat('#',o.id,' • ',u.telegram_id,' (',u.display_name,')', E'\n',o.days,' روز • ',o.gb,' گیگابایت • ',amount,' تومان',
+		if c.one(`SELECT concat('#',coalesce(NULLIF(o.order_code,''),o.id::text),' • ',u.telegram_id,' (',u.display_name,')', E'\n',
+ CASE WHEN o.order_kind='topup' THEN 'شارژ کیف پول' ELSE concat(o.days,' روز • ',o.gb,' گیگابایت') END,' • ',amount,' تومان',
  CASE WHEN o.receipt_text<>'' THEN E'\nرسید: '||o.receipt_text ELSE '' END,
  CASE WHEN o.reject_reason<>'' THEN E'\nدلیل رد: '||o.reject_reason ELSE '' END,
  E'\nوضعیت: ',CASE WHEN o.status='approved' OR o.test_confirmed_at IS NOT NULL THEN 'تأیید شده' WHEN o.status='submitted' THEN 'در انتظار تأیید' WHEN o.status='rejected' THEN 'رد شده' WHEN o.cancelled OR o.status='cancelled' THEN 'لغو شده' WHEN o.created_at<now()-interval '30 minutes' THEN 'منقضی' ELSE 'در انتظار پرداخت' END),
@@ -215,10 +216,10 @@ func (c *chat) directory(kind string, page int64) {
 		head = []button{btn("افزودن مدیر", "aask:add")}
 	case "apending":
 		title = "سفارش‌های در انتظار تأیید"
-		q = "SELECT concat('⏳ #',o.id,' • ',u.display_name,' • ',o.amount,' تومان'),'aorder:'||o.id FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.status='submitted' ORDER BY o.id DESC"
+		q = "SELECT concat('⏳ #',coalesce(NULLIF(o.order_code,''),o.id::text),' • ',u.display_name,' • ',o.amount,' تومان'),'aorder:'||o.id FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.status='submitted' ORDER BY o.id DESC"
 	case "aorders":
 		title = "سفارش‌ها"
-		q = "SELECT concat('#',id,' • ',amount,' تومان'),'aorder:'||id FROM bot_orders ORDER BY id DESC"
+		q = "SELECT concat('#',coalesce(NULLIF(order_code,''),id::text),' • ',amount,' تومان'),'aorder:'||id FROM bot_orders ORDER BY id DESC"
 	}
 	items := c.list(q+" LIMIT 16 OFFSET $1", page*15)
 	if len(items) > 15 {

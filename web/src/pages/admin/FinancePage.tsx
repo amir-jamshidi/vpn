@@ -13,6 +13,7 @@ import {
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, Input, PageLoader } from "@/components/ui/primitives";
+import { JalaliDatePicker } from "@/components/ui/JalaliDatePicker";
 
 type FinanceReport = {
   from: string;
@@ -49,6 +50,7 @@ type FinanceReport = {
   by_day: { day: string; orders: number; amount: number }[];
   orders: {
     id: string;
+    code?: string;
     customer: string;
     customer_name: string;
     customer_username: string;
@@ -146,7 +148,7 @@ function downloadCSV(report: FinanceReport) {
     headers.map(esc).join(","),
     ...report.orders.map((o) =>
       [
-        o.id,
+        o.code || o.id,
         dateTime(o.paid_at),
         o.customer,
         o.customer_name,
@@ -214,7 +216,7 @@ export function FinancePage() {
     if (kindFilter === "renewal" && (o.order_kind === "topup" || !o.renewal)) return false;
     if (q.trim()) {
       const needle = q.trim().toLowerCase();
-      const hay = `${o.id} ${o.customer} ${o.customer_name} ${o.customer_username} ${o.card_number} ${o.card_holder}`.toLowerCase();
+      const hay = `${o.code || o.id} ${o.id} ${o.customer} ${o.customer_name} ${o.customer_username} ${o.card_number} ${o.card_holder}`.toLowerCase();
       if (!hay.includes(needle)) return false;
     }
     return true;
@@ -316,26 +318,14 @@ export function FinancePage() {
           </div>
 
           <div className="flex flex-wrap items-end gap-2">
-            <label className="space-y-1 text-[11px] text-zinc-400">
-              <span className="block">از تاریخ (میلادی)</span>
-              <Input
-                type="date"
-                dir="ltr"
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-                className="h-9 w-36 text-xs"
-              />
-            </label>
-            <label className="space-y-1 text-[11px] text-zinc-400">
-              <span className="block">تا تاریخ (میلادی)</span>
-              <Input
-                type="date"
-                dir="ltr"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-                className="h-9 w-36 text-xs"
-              />
-            </label>
+            <div className="space-y-1 text-[11px] text-zinc-400">
+              <span className="block">از تاریخ (شمسی)</span>
+              <JalaliDatePicker value={from} onChange={setFrom} placeholder="از تاریخ" />
+            </div>
+            <div className="space-y-1 text-[11px] text-zinc-400">
+              <span className="block">تا تاریخ (شمسی)</span>
+              <JalaliDatePicker value={to} onChange={setTo} placeholder="تا تاریخ" />
+            </div>
           </div>
         </div>
       </Card>
@@ -525,7 +515,7 @@ export function FinancePage() {
                 {filteredOrders.map((o) => (
                   <tr key={o.id} className="hover:bg-white/[0.02]">
                     <td className="py-3 px-2 tabular text-zinc-400" dir="ltr">
-                      #{o.id}
+                      #{o.code || o.id}
                     </td>
                     <td className="py-3 px-2 text-zinc-300 whitespace-nowrap">{dateTime(o.paid_at)}</td>
                     <td className="py-3 px-2">
