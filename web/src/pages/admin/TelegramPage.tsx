@@ -504,7 +504,7 @@ export function TelegramPage() {
 
       {/* Navigation Tabs */}
       <nav className="flex flex-wrap items-center gap-1.5" aria-label="بخش‌های مدیریت ربات">
-        {(Object.keys(sections) as Section[]).map((k) => {
+        {(Object.keys(sections) as Section[]).filter((k) => k !== "admins").map((k) => {
           const active = k === section;
           return (
             <Button
@@ -527,7 +527,6 @@ export function TelegramPage() {
               {k === "cards" && <CreditCard className="h-3.5 w-3.5" />}
               {k === "rewards" && <Gift className="h-3.5 w-3.5" />}
               {k === "messages" && <MessageSquare className="h-3.5 w-3.5" />}
-              {k === "admins" && <Shield className="h-3.5 w-3.5" />}
               {k === "audit" && <History className="h-3.5 w-3.5" />}
               {sections[k]}
               {k === "orders" && s.pending_review > 0 && (
