@@ -105,7 +105,7 @@ func (s *VPNService) ListActiveSubscriptions(ctx context.Context) ([]models.Subs
 		       data_limit_bytes, raw_used_bytes, billed_used_bytes, traffic_multiplier,
 		       expires_at, max_connections, iran_direct, note, created_at, updated_at
 		FROM subscriptions
-		WHERE status = 'active'
+		WHERE status = 'active' AND NOT EXISTS (SELECT 1 FROM users WHERE id=subscriptions.user_id AND is_banned)
 		  AND (expires_at IS NULL OR expires_at > NOW())
 		  AND (data_limit_bytes = 0 OR billed_used_bytes < data_limit_bytes)
 	`)
@@ -378,6 +378,10 @@ func (s *VPNService) SyncAllIranEdgeNodes(ctx context.Context) {
 
 // BroadcastAddUser adds a subscription live across all active, non-killed nodes.
 func (s *VPNService) BroadcastAddUser(ctx context.Context, sub *models.Subscription) {
+	var allowed bool
+	if err := s.DB.Pool.QueryRow(ctx, "SELECT NOT u.is_banned FROM users u JOIN subscriptions s ON s.user_id=u.id WHERE s.id=$1", sub.ID).Scan(&allowed); err != nil || !allowed {
+		return
+	}
 	nodes, err := s.ListNodes(ctx, true)
 	if err != nil {
 		slog.Error("BroadcastAddUser list nodes failed", "error", err)
@@ -570,6 +574,42 @@ func (s *VPNService) CreateAlert(ctx context.Context, severity, eventType string
 	if err != nil {
 		slog.Error("Failed to create alert", "error", err)
 	}
+	// Forward operational alerts to Telegram owner & admins if enabled
+	if severity == "critical" || severity == "warning" || eventType == "node_recovered" || eventType == "kill_switch_off" {
+		s.notifyTelegramAdmins(ctx, severity, message)
+	}
+}
+
+func (s *VPNService) notifyTelegramAdmins(ctx context.Context, severity, message string) {
+	var enabled bool
+	if err := s.DB.Pool.QueryRow(ctx, `
+		SELECT COALESCE((SELECT value::text::boolean FROM system_settings WHERE key='bot_admin_alerts'), true)
+		  AND COALESCE((SELECT enabled FROM bot_runtime), false)
+	`).Scan(&enabled); err != nil || !enabled {
+		return
+	}
+	icon := "ℹ️"
+	switch severity {
+	case "critical":
+		icon = "🚨"
+	case "warning":
+		icon = "⚠️"
+	}
+	payload, err := json.Marshal(map[string]any{
+		"Text": fmt.Sprintf("%s هشدار سیستم\n%s", icon, message),
+	})
+	if err != nil {
+		return
+	}
+	_, _ = s.DB.Pool.Exec(ctx, `
+		INSERT INTO bot_messages(chat, payload)
+		SELECT DISTINCT chat_id, $1::jsonb
+		FROM (
+			SELECT owner_id AS chat_id FROM bot_runtime WHERE owner_id IS NOT NULL AND owner_id > 0
+			UNION
+			SELECT telegram_id AS chat_id FROM bot_admins WHERE telegram_id > 0
+		) recipients
+	`, payload)
 }
 
 // BuildPublicSubInfo builds both the public user panel payload and v2rayTun-compatible configs.
@@ -603,15 +643,34 @@ func (s *VPNService) BuildPublicSubInfo(ctx context.Context, sub *models.Subscri
 	var configs []models.ConfigLink
 	var uris []string
 	if sub.Status == "active" {
+		allowedSet := map[uuid.UUID]bool{}
+		var allowedIDs []uuid.UUID
+		if err := s.DB.Pool.QueryRow(ctx, `SELECT COALESCE(allowed_node_ids, '{}') FROM subscriptions WHERE id = $1`, sub.ID).Scan(&allowedIDs); err == nil {
+			for _, id := range allowedIDs {
+				allowedSet[id] = true
+			}
+		}
+
 		activeRoutes, _ := s.ListRoutes(ctx, true)
 		autoFailover := s.IsAutoFailoverEnabled(ctx)
 		routesByIran := map[uuid.UUID][]models.NodeRoute{}
 		for _, rt := range activeRoutes {
+			if len(allowedSet) > 0 && !allowedSet[rt.IranNodeID] && !allowedSet[rt.ForeignNodeID] {
+				continue
+			}
 			routesByIran[rt.IranNodeID] = append(routesByIran[rt.IranNodeID], rt)
 		}
 
 		for i := range targetNodes {
 			n := &targetNodes[i]
+			if len(allowedSet) > 0 {
+				if n.Role == "iran_edge" && len(routesByIran[n.ID]) == 0 && !allowedSet[n.ID] {
+					continue
+				}
+				if n.Role != "iran_edge" && !allowedSet[n.ID] {
+					continue
+				}
+			}
 			if n.Role == "iran_edge" && len(routesByIran[n.ID]) > 0 {
 				candidates := routesByIran[n.ID]
 				if autoFailover {

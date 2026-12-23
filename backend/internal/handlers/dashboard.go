@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/atlasvpn/backend/internal/models"
@@ -104,7 +105,7 @@ func (h *Handler) DashboardTrafficChart(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.DB.Pool.Query(r.Context(), `SELECT key, value FROM system_settings`)
+	rows, err := h.DB.Pool.Query(r.Context(), `SELECT key, value FROM system_settings WHERE left(key,4)<>'bot_' AND key<>'price_per_gb_toman'`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -127,6 +128,12 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid settings payload")
 		return
+	}
+	for k := range req {
+		if strings.HasPrefix(k, "bot_") || k == "price_per_gb_toman" {
+			writeError(w, http.StatusForbidden, "از بخش مدیریت ربات استفاده کنید")
+			return
+		}
 	}
 	for k, v := range req {
 		_, err := h.DB.Pool.Exec(r.Context(), `

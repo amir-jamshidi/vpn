@@ -41,6 +41,31 @@ services:
       AGENT_CA_CERT: /certs/ca.crt
       AGENT_CLIENT_CERT: /certs/control-plane.crt
       AGENT_CLIENT_KEY: /certs/control-plane.key
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    volumes:
+      - ./certs:/certs:ro
+
+  telegram:
+    profiles: ["telegram"]
+    build:
+      context: ../../backend
+    entrypoint: ["/app/atlasvpn-telegram"]
+    restart: on-failure
+    depends_on:
+      backend:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-atlasvpn}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-atlasvpn}?sslmode=disable
+      PUBLIC_SUB_BASE_URL: ${PUBLIC_SUB_BASE_URL:-}
+      AGENT_CA_CERT: /certs/ca.crt
+      AGENT_CLIENT_CERT: /certs/control-plane.crt
+      AGENT_CLIENT_KEY: /certs/control-plane.key
+      TELEGRAM_BOT_ENABLED: ${TELEGRAM_BOT_ENABLED:-false}
+      TELEGRAM_PAYMENT_MODE: ${TELEGRAM_PAYMENT_MODE:-card}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_OWNER_ID: ${TELEGRAM_OWNER_ID:-}
+      TELEGRAM_SUPPORT_USERNAME: ${TELEGRAM_SUPPORT_USERNAME:-}
+      TELEGRAM_TEST_USER_IDS: ${TELEGRAM_TEST_USER_IDS:-}
     volumes:
       - ./certs:/certs:ro
 

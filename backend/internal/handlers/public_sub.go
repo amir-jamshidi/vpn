@@ -16,7 +16,7 @@ func (h *Handler) findSubByToken(r *http.Request, token string) (*models.Subscri
 		SELECT id, user_id, plan_id, name, sub_token, xray_uuid, status,
 		       data_limit_bytes, raw_used_bytes, billed_used_bytes, traffic_multiplier,
 		       expires_at, max_connections, note, created_at, updated_at
-		FROM subscriptions WHERE sub_token = $1
+		FROM subscriptions WHERE sub_token = $1 AND NOT EXISTS (SELECT 1 FROM users WHERE id=subscriptions.user_id AND is_banned)
 	`, token).Scan(
 		&sub.ID, &sub.UserID, &sub.PlanID, &sub.Name, &sub.SubToken, &sub.XrayUUID,
 		&sub.Status, &sub.DataLimitBytes, &sub.RawUsedBytes, &sub.BilledUsedBytes,

@@ -1,6 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/api/client";
 import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
+  BarChart3,
+  Send,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -18,10 +22,20 @@ const navItems = [
   { to: "/", label: "داشبورد", icon: LayoutDashboard },
   { to: "/nodes", label: "سرورها و مسیرها", icon: Server },
   { to: "/subscriptions", label: "اشتراک‌ها و پلن‌ها", icon: KeyRound },
+  { to: "/telegram", label: "ربات تلگرام", icon: Send },
+  { to: "/finance", label: "مالی و حسابداری", icon: BarChart3 },
   { to: "/settings", label: "تنظیمات", icon: Settings },
 ];
 
 export function AdminLayout() {
+  const { data: mainAdmin } = useQuery({
+    queryKey: ["main-admin"],
+    queryFn: async () => {
+      const { data } = await api.get("/auth/me");
+      return data.role === "superadmin" && data.is_active;
+    },
+    gcTime: 0,
+  });
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -53,6 +67,7 @@ export function AdminLayout() {
 
       <nav className="flex-1 space-y-1">
         {navItems.map((item) => {
+          if ((item.to === "/telegram" || item.to === "/finance") && !mainAdmin) return null;
           const Icon = item.icon;
           const active = pathname === item.to;
           return (

@@ -1,3 +1,5 @@
+import { TelegramPage } from "@/pages/admin/TelegramPage";
+import { FinancePage } from "@/pages/admin/FinancePage";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AdminLayout } from "@/components/AdminLayout";
 import { ToastProvider } from "@/components/ui/toast";
@@ -37,6 +39,8 @@ export function App() {
             <Route index element={<DashboardPage />} />
             <Route path="nodes" element={<NodesPage />} />
             <Route path="subscriptions" element={<SubscriptionsPage />} />
+            <Route path="telegram" element={<TelegramPage />} />
+            <Route path="finance" element={<FinancePage />} />
             <Route path="settings" element={<SettingsPage />} />
           </Route>
 
