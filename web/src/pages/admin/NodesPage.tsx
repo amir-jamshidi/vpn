@@ -56,7 +56,8 @@ const routeFormSchema = z.object({
 
 type RouteFormValues = z.infer<typeof routeFormSchema>;
 
-const SUGGESTED_PORTS = [443, 2053, 2083, 5443, 8444, 8445, 9443, 10443, 20443, 25443];
+// Safe non-reserved listener ports (ensure extra ports are opened via EXTRA_ROUTE_PORTS in setup-ubuntu24.sh)
+const SUGGESTED_PORTS = [443, 2053, 2083, 5443, 8445, 9443, 10443, 20443, 25443];
 
 function regionToFlag(region?: string): string {
   if (!region) return "🌍";

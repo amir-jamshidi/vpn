@@ -41,8 +41,13 @@ export function AdminLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
 
-  const logout = () => {
-    localStorage.removeItem("atlasvpn_token");
+  const logout = async () => {
+    try {
+      await api.post("/auth/logout");
+    } catch {
+      // Ignore network errors on logout and clear local flag
+    }
+    sessionStorage.removeItem("atlasvpn_authed");
     setLogoutConfirmOpen(false);
     navigate("/login");
   };

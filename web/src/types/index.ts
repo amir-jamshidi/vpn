@@ -2,6 +2,8 @@ export interface Admin {
   id: string;
   username: string;
   role: string;
+  is_active?: boolean;
+  mfa_enabled?: boolean;
   last_login_at: string | null;
 }
 
@@ -14,8 +16,6 @@ export interface RealityConfig {
   fingerprint?: string;
   flow?: string;
   bridge_uuid?: string;
-  cf_worker_host?: string;
-  cf_worker_path?: string;
 }
 
 export interface NodeRouteItem {
@@ -45,6 +45,7 @@ export interface NodeItem {
   region: string;
   public_ip: string;
   domain: string;
+  listen_bind_ip?: string;
   agent_port: number;
   agent_token?: string;
   xray_port: number;
@@ -53,9 +54,14 @@ export interface NodeItem {
   traffic_multiplier: number;
   upstream_node_id: string | null;
   upstream_node_name?: string;
+  allow_direct_exit?: boolean;
   is_active: boolean;
   is_killed: boolean;
   status: "online" | "degraded" | "offline" | "killed";
+  desired_revision?: number;
+  applied_revision?: number;
+  last_sync_at?: string | null;
+  last_sync_error?: string;
   last_seen_at: string | null;
   last_latency_ms: number;
   cpu_percent: number;
@@ -73,6 +79,7 @@ export interface SubscriptionItem {
   sub_token: string;
   xray_uuid: string;
   status: "active" | "disabled" | "expired" | "limited" | "revoked";
+  provisioning_state?: "pending" | "ready" | "failed";
   data_limit_bytes: number;
   raw_used_bytes: number;
   billed_used_bytes: number;
@@ -82,6 +89,7 @@ export interface SubscriptionItem {
   last_online_at: string | null;
   online_ip_count: number;
   iran_direct: boolean;
+  support_ref?: string;
   note: string;
   sub_url: string;
   created_at: string;
@@ -121,6 +129,7 @@ export interface PlanItem {
   data_limit_bytes: number;
   duration_days: number;
   price: number;
+  stars_price?: number;
   traffic_multiplier: number;
   max_connections: number;
   is_active: boolean;
@@ -132,17 +141,39 @@ export interface TrafficChartPoint {
   billed_bytes: number;
 }
 
+export interface SupportContact {
+  url?: string;
+  label?: string;
+  email?: string;
+}
+
 export interface PublicSubInfo {
   brand_name: string;
   name: string;
-  status: "active" | "disabled" | "expired" | "limited" | "revoked";
+  status: "active" | "pending" | "frozen" | "disabled" | "expired" | "limited" | "revoked" | "unavailable";
+  entitlement_reason?: string;
+  provisioning_state?: string;
+  time_frozen?: boolean;
   data_limit_bytes: number;
+  raw_used_bytes?: number;
   billed_used_bytes: number;
   remaining_bytes: number;
+  traffic_multiplier?: number;
+  max_connections?: number;
   expires_at: string | null;
+  last_synced_at?: string | null;
+  support_ref?: string;
+  support_contact?: SupportContact;
+  iran_direct_enabled?: boolean;
   sub_url: string;
+  v2ray_sub_url?: string;
+  mihomo_sub_url?: string;
   v2raytun_link: string;
+  hiddify_link?: string;
+  clash_link?: string;
+  usage_convention_note?: string;
   configs: {
+    listener_id?: string;
     node_name: string;
     region: string;
     protocol: string;

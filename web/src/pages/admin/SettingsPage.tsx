@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertOctagon, CheckCircle2, DatabaseBackup, Download, Eye, EyeOff, KeyRound, Save, ShieldOff } from "lucide-react";
+import { AlertOctagon, CheckCircle2, DatabaseBackup, Eye, EyeOff, KeyRound, Save, ShieldOff } from "lucide-react";
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, ConfirmModal, Input, StatusDot, Switch } from "@/components/ui/primitives";
@@ -13,7 +13,6 @@ export function SettingsPage() {
   const [publicBaseUrl, setPublicBaseUrl] = useState("");
   const [brandName, setBrandName] = useState("Atlas");
   const [autoFailover, setAutoFailover] = useState(true);
-  const [downloadingBackup, setDownloadingBackup] = useState(false);
 
   // Password Change state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -63,32 +62,10 @@ export function SettingsPage() {
     onError: (err: any) => toast(err.response?.data?.error || "خطا در ذخیره تنظیمات", "error"),
   });
 
-  const downloadBackup = async () => {
-    setDownloadingBackup(true);
-    try {
-      const res = await api.get("/system/backup", { responseType: "blob" });
-      const blob = new Blob([res.data], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      const dateStr = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
-      a.download = `atlas-backup-${dateStr}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      toast("فایل بکاپ دانلود شد", "success");
-    } catch {
-      toast("خطا در دریافت فایل بکاپ", "error");
-    } finally {
-      setDownloadingBackup(false);
-    }
-  };
-
   const changePwdMut = useMutation({
     mutationFn: async () => {
-      if (newPassword.length < 8) {
-        throw new Error("رمز عبور جدید باید حداقل ۸ کاراکتر باشد");
+      if (newPassword.length < 12) {
+        throw new Error("رمز عبور جدید باید حداقل ۱۲ کاراکتر باشد");
       }
       if (newPassword !== confirmPassword) {
         throw new Error("تکرار رمز عبور با رمز جدید مطابقت ندارد");
@@ -219,7 +196,7 @@ export function SettingsPage() {
           </div>
           <div className="grid sm:grid-cols-2 gap-3.5">
             <div className="space-y-1.5">
-              <label className="text-xs text-zinc-400">رمز عبور جدید (حداقل ۸ کاراکتر)</label>
+              <label className="text-xs text-zinc-400">رمز عبور جدید (حداقل ۱۲ کاراکتر)</label>
               <Input
                 type={showPasswords ? "text" : "password"}
                 value={newPassword}
@@ -253,18 +230,18 @@ export function SettingsPage() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <DatabaseBackup className="h-4 w-4 text-sky-400" />
-            بکاپ دیتابیس (خودکار + دستی)
+            بکاپ رمزنگاری‌شده PostgreSQL
           </CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center justify-between gap-4">
-          <p className="text-xs text-zinc-400 leading-relaxed max-w-xl">
-            بکاپ کامل PostgreSQL هر شب به‌صورت خودکار روی سرور ذخیره می‌شود (نگهداری ۱۴ روز اخیر). در هر لحظه
-            می‌توانید یک نسخه کامل از نودها، مسیرها، کاربران، پلن‌ها و اشتراک‌ها دانلود کنید.
+        <CardContent className="space-y-2.5">
+          <p className="text-xs text-zinc-400 leading-relaxed max-w-2xl">
+            خروجی JSON قدیمی مرورگر (که کلیدها را آشکار می‌کرد و جداول مالی/سفارش‌ها را پوشش نمی‌داد) غیرفعال شده است.
+            برای بکاپ کامل و قابل بازیابی (همراه با رمزنگاری خارج از سرور و تمرین Restore)، از اسکریپت‌های عملیاتی زیر استفاده کنید:
           </p>
-          <Button variant="outline" onClick={downloadBackup} disabled={downloadingBackup}>
-            <Download className="h-4 w-4" />
-            {downloadingBackup ? "در حال آماده‌سازی..." : "دانلود بکاپ کامل"}
-          </Button>
+          <div className="rounded-xl border border-white/[0.06] bg-zinc-950/70 px-3.5 py-2.5 font-mono text-[11px] text-sky-300 space-y-1" dir="ltr">
+            <div>bash deploy/scripts/backup-db.sh</div>
+            <div>bash deploy/scripts/restore-drill.sh &lt;encrypted-backup.sql.gz.enc&gt;</div>
+          </div>
         </CardContent>
       </Card>
 

@@ -10,6 +10,18 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // Keep public portal lightweight and isolated from admin-only libraries (charts/forms/etc.).
+        manualChunks(id) {
+          if (id.includes("node_modules/recharts")) return "admin-charts";
+          if (id.includes("node_modules/react-hook-form") || id.includes("node_modules/zod")) return "admin-forms";
+          if (id.includes("node_modules/qrcode.react")) return "portal-qr";
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

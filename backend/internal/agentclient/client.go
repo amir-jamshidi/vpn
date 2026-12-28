@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,9 +23,21 @@ type Client struct {
 }
 
 func New(cfg *config.Config) (*Client, error) {
+	if cfg == nil {
+		cfg = &config.Config{Environment: "test", AgentAllowHTTP: true}
+	}
+	if cfg.IsProduction() {
+		if cfg.AgentInsecureSkipTLS {
+			return nil, errors.New("AGENT_INSECURE_SKIP_TLS is forbidden in production")
+		}
+		if cfg.AgentCACertPath == "" || cfg.AgentClientCertPath == "" || cfg.AgentClientKeyPath == "" {
+			return nil, errors.New("production agent client requires CA cert, client cert, and client key")
+		}
+	}
+
 	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: cfg.AgentInsecureSkipTLS,
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: cfg.AgentInsecureSkipTLS && !cfg.IsProduction(),
 	}
 
 	useHTTPS := false
@@ -42,13 +55,20 @@ func New(cfg *config.Config) (*Client, error) {
 		useHTTPS = true
 	}
 
-	if cfg.AgentClientCertPath != "" && cfg.AgentClientKeyPath != "" {
+	if cfg.AgentClientCertPath != "" || cfg.AgentClientKeyPath != "" {
+		if cfg.AgentClientCertPath == "" || cfg.AgentClientKeyPath == "" {
+			return nil, errors.New("both AGENT_CLIENT_CERT and AGENT_CLIENT_KEY must be provided")
+		}
 		cert, err := tls.LoadX509KeyPair(cfg.AgentClientCertPath, cfg.AgentClientKeyPath)
 		if err != nil {
 			return nil, fmt.Errorf("load agent client cert/key: %w", err)
 		}
 		tlsCfg.Certificates = []tls.Certificate{cert}
 		useHTTPS = true
+	}
+
+	if !useHTTPS && !cfg.AgentAllowHTTP {
+		return nil, errors.New("plain HTTP agent communication is disabled; configure mTLS certificates")
 	}
 
 	return &Client{
@@ -59,6 +79,7 @@ func New(cfg *config.Config) (*Client, error) {
 				TLSClientConfig:     tlsCfg,
 				MaxIdleConnsPerHost: 10,
 				IdleConnTimeout:     60 * time.Second,
+				ForceAttemptHTTP2:   true,
 			},
 		},
 	}, nil
@@ -68,6 +89,8 @@ type HealthResponse struct {
 	OK                bool    `json:"ok"`
 	XrayRunning       bool    `json:"xray_running"`
 	Killed            bool    `json:"killed"`
+	AppliedRevision   int64   `json:"applied_revision,omitempty"`
+	EpochID           string  `json:"epoch_id,omitempty"`
 	CPUPercent        float64 `json:"cpu_percent"`
 	RAMPercent        float64 `json:"ram_percent"`
 	DiskPercent       float64 `json:"disk_percent"`
@@ -85,6 +108,9 @@ type UserTraffic struct {
 }
 
 type StatsResponse struct {
+	EpochID        string        `json:"epoch_id,omitempty"`
+	Seq            int64         `json:"seq,omitempty"`
+	Cumulative     bool          `json:"cumulative,omitempty"`
 	Users          []UserTraffic `json:"users"`
 	NodeTotalBytes int64         `json:"node_total_bytes"`
 }
@@ -146,17 +172,27 @@ func (c *Client) Health(ctx context.Context, node *models.Node, upstreamAddr str
 }
 
 func (c *Client) ApplyConfig(ctx context.Context, node *models.Node, rawConfig []byte) error {
+	return c.ApplyConfigWithRevision(ctx, node, rawConfig, 0)
+}
+
+func (c *Client) ApplyConfigWithRevision(ctx context.Context, node *models.Node, rawConfig []byte, revision int64) error {
 	payload := map[string]any{
-		"config": json.RawMessage(rawConfig),
+		"config":   json.RawMessage(rawConfig),
+		"revision": revision,
 	}
 	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/config", payload, nil)
 }
 
 func (c *Client) AddUser(ctx context.Context, node *models.Node, email, uuid, flow string) error {
-	payload := map[string]string{
-		"email": email,
-		"uuid":  uuid,
-		"flow":  flow,
+	return c.AddUserToInbounds(ctx, node, email, uuid, flow, nil)
+}
+
+func (c *Client) AddUserToInbounds(ctx context.Context, node *models.Node, email, uuid, flow string, inboundTags []string) error {
+	payload := map[string]any{
+		"email":        email,
+		"uuid":         uuid,
+		"flow":         flow,
+		"inbound_tags": inboundTags,
 	}
 	return c.doRequest(ctx, node, http.MethodPost, "/v1/xray/users", payload, nil)
 }
@@ -165,9 +201,10 @@ func (c *Client) RemoveUser(ctx context.Context, node *models.Node, email string
 	return c.doRequest(ctx, node, http.MethodDelete, "/v1/xray/users/"+email, nil, nil)
 }
 
+// PullStats fetches non-destructive cumulative stats (with process epoch + sequence) when supported.
 func (c *Client) PullStats(ctx context.Context, node *models.Node) (*StatsResponse, error) {
 	var res StatsResponse
-	if err := c.doRequest(ctx, node, http.MethodPost, "/v1/xray/stats/pull", nil, &res); err != nil {
+	if err := c.doRequest(ctx, node, http.MethodPost, "/v1/xray/stats/pull", map[string]bool{"reset": false}, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil

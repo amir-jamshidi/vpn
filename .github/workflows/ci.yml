@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master", "feature/*"]
+  pull_request:
+
+jobs:
+  backend-and-agent:
+    name: Go Backend, Integration DB & Agent
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17.2-alpine
+        env:
+          POSTGRES_USER: atlas_test
+          POSTGRES_PASSWORD: atlas_test_password
+          POSTGRES_DB: atlas_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U atlas_test -d atlas_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: |
+            backend/go.sum
+            agent/go.sum
+
+      - name: Verify PostgreSQL 17 and pgcrypto extension
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y postgresql-client
+          PGPASSWORD=atlas_test_password psql -h 127.0.0.1 -U atlas_test -d atlas_test -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;"
+
+      - name: Backend go vet and unit tests
+        working-directory: backend
+        run: |
+          go vet ./...
+          go test -count=1 -v ./...
+
+      - name: Backend PostgreSQL integration tests (must not skip)
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgres://atlas_test:atlas_test_password@127.0.0.1:5432/atlas_test?sslmode=disable
+          REQUIRE_DB_TESTS: "true"
+        run: |
+          set -o pipefail
+          go test -p 1 -count=1 -v ./internal/telegram ./internal/handlers | tee test-db.log
+          if grep -E "^\s*--- SKIP:" test-db.log; then
+            echo "ERROR: Required database integration tests were skipped!"
+            exit 1
+          fi
+
+      - name: Build Linux backend and telegram binaries
+        working-directory: backend
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/atlasvpn-server ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/atlasvpn-telegram ./cmd/telegram
+
+      - name: Agent go vet, unit tests, and Linux build
+        working-directory: agent
+        run: |
+          go vet ./...
+          go test -count=1 -v ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/atlasvpn-agent ./cmd/agent
+
+  web:
+    name: Web Frontend Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install and build web bundle
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build

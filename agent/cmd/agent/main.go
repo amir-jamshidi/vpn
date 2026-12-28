@@ -20,14 +20,67 @@ import (
 	"github.com/shirou/gopsutil/v4/mem"
 )
 
+func isWeakToken(tok string) bool {
+	s := strings.ToLower(strings.TrimSpace(tok))
+	if len(s) < 16 {
+		return true
+	}
+	for _, bad := range []string{"change_me", "change-me", "changeme", "replace_with", "example"} {
+		if strings.Contains(s, bad) {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
+	env := strings.ToLower(getEnv("ATLAS_ENV", "production"))
+	isProd := env == "" || env == "production"
 	port := getEnv("AGENT_PORT", "8443")
-	token := os.Getenv("AGENT_TOKEN")
+	token := strings.TrimSpace(os.Getenv("AGENT_TOKEN"))
 	if token == "" {
 		slog.Error("AGENT_TOKEN environment variable is required")
 		os.Exit(1)
+	}
+	if isProd && isWeakToken(token) {
+		slog.Error("AGENT_TOKEN must be at least 16 non-placeholder characters in production")
+		os.Exit(1)
+	}
+
+	certFile := strings.TrimSpace(os.Getenv("TLS_CERT_FILE"))
+	keyFile := strings.TrimSpace(os.Getenv("TLS_KEY_FILE"))
+	caFile := strings.TrimSpace(os.Getenv("TLS_CA_FILE"))
+	allowInsecureHTTP := strings.EqualFold(strings.TrimSpace(os.Getenv("AGENT_ALLOW_INSECURE_HTTP")), "true")
+
+	// P0-03: Fail startup immediately on missing trust material in production.
+	if isProd && (certFile == "" || keyFile == "" || caFile == "") {
+		slog.Error("Production agent requires TLS_CERT_FILE, TLS_KEY_FILE, and TLS_CA_FILE for mTLS")
+		os.Exit(1)
+	}
+	if !isProd && !allowInsecureHTTP && (certFile == "" || keyFile == "" || caFile == "") {
+		slog.Error("Missing TLS_* files; configure mTLS or set AGENT_ALLOW_INSECURE_HTTP=true for local development")
+		os.Exit(1)
+	}
+
+	var tlsCfg *tls.Config
+	if certFile != "" && keyFile != "" {
+		caPEM, err := os.ReadFile(caFile)
+		if err != nil {
+			slog.Error("Failed reading TLS_CA_FILE", "error", err)
+			os.Exit(1)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			slog.Error("Failed parsing PEM certificates in TLS_CA_FILE")
+			os.Exit(1)
+		}
+		tlsCfg = &tls.Config{
+			MinVersion: tls.VersionTLS13,
+			ClientCAs:  pool,
+			ClientAuth: tls.RequireAndVerifyClientCert,
+		}
 	}
 
 	xrayBin := getEnv("XRAY_BIN", "/usr/local/bin/xray")
@@ -37,6 +90,21 @@ func main() {
 	mgr := xray.NewManager(xrayBin, configPath, apiAddr)
 	mgr.StartIfConfigExists()
 
+	// Periodically enforce bounded offline lease so disconnected nodes stop accepting stale access (P0-05).
+	leaseStop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(1 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-leaseStop:
+				return
+			case <-ticker.C:
+				mgr.EnforceOfflineLease(time.Now().UTC())
+			}
+		}
+	}()
+
 	authWrap := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			hdr := r.Header.Get("Authorization")
@@ -45,6 +113,7 @@ func main() {
 				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 				return
 			}
+			mgr.RenewOfflineLease()
 			next(w, r)
 		}
 	}
@@ -74,6 +143,8 @@ func main() {
 			"ok":                 true,
 			"xray_running":       mgr.IsRunning(),
 			"killed":             mgr.IsKilled(),
+			"applied_revision":   mgr.AppliedRevision(),
+			"epoch_id":           mgr.EpochID(),
 			"cpu_percent":        cpuPct,
 			"ram_percent":        ramPct,
 			"disk_percent":       diskPct,
@@ -87,30 +158,32 @@ func main() {
 
 	mux.HandleFunc("POST /v1/xray/config", authWrap(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Config json.RawMessage `json:"config"`
+			Config   json.RawMessage `json:"config"`
+			Revision int64           `json:"revision"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := mgr.ApplyConfig(req.Config); err != nil {
+		if err := mgr.ApplyConfigWithRevision(req.Config, req.Revision); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "applied"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "applied", "applied_revision": mgr.AppliedRevision()})
 	}))
 
 	mux.HandleFunc("POST /v1/xray/users", authWrap(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Email string `json:"email"`
-			UUID  string `json:"uuid"`
-			Flow  string `json:"flow"`
+			Email       string   `json:"email"`
+			UUID        string   `json:"uuid"`
+			Flow        string   `json:"flow"`
+			InboundTags []string `json:"inbound_tags"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := mgr.AddUser(r.Context(), req.Email, req.UUID, req.Flow); err != nil {
+		if err := mgr.AddUser(r.Context(), req.Email, req.UUID, req.Flow, req.InboundTags...); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -127,15 +200,16 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /v1/xray/stats/pull", authWrap(func(w http.ResponseWriter, r *http.Request) {
-		users, nodeTotal, err := mgr.PullStats(r.Context())
+		var req struct {
+			Reset bool `json:"reset"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req)
+		snap, err := mgr.PullStats(r.Context(), req.Reset)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"users":            users,
-			"node_total_bytes": nodeTotal,
-		})
+		writeJSON(w, http.StatusOK, snap)
 	}))
 
 	mux.HandleFunc("GET /v1/xray/online", authWrap(func(w http.ResponseWriter, r *http.Request) {
@@ -151,22 +225,22 @@ func main() {
 		var req struct {
 			IPs []string `json:"ips"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if err := mgr.SetBlockedSourceIPs(r.Context(), req.IPs); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"blocked_count": len(req.IPs)})
+		writeJSON(w, http.StatusOK, map[string]any{"blocked_count": 0})
 	}))
 
 	mux.HandleFunc("POST /v1/probe", authWrap(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Targets []string `json:"targets"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -187,7 +261,7 @@ func main() {
 		var req struct {
 			Kill bool `json:"kill"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -210,36 +284,18 @@ func main() {
 		Addr:              ":" + port,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		TLSConfig:         tlsCfg,
 	}
 
-	certFile := os.Getenv("TLS_CERT_FILE")
-	keyFile := os.Getenv("TLS_KEY_FILE")
-	caFile := os.Getenv("TLS_CA_FILE")
-
 	go func() {
-		if certFile != "" && keyFile != "" {
-			tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-			if caFile != "" {
-				caPEM, err := os.ReadFile(caFile)
-				if err != nil {
-					slog.Error("Failed reading TLS_CA_FILE", "error", err)
-					os.Exit(1)
-				}
-				pool := x509.NewCertPool()
-				pool.AppendCertsFromPEM(caPEM)
-				tlsCfg.ClientCAs = pool
-				tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
-				slog.Info("AtlasVPN Node Agent listening with mTLS", "port", port)
-			} else {
-				slog.Info("AtlasVPN Node Agent listening with TLS", "port", port)
-			}
-			srv.TLSConfig = tlsCfg
+		if tlsCfg != nil {
+			slog.Info("AtlasVPN Node Agent listening with TLS 1.3 mTLS", "port", port)
 			if err := srv.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
 				slog.Error("Agent HTTPS server error", "error", err)
 				os.Exit(1)
 			}
 		} else {
-			slog.Warn("AtlasVPN Node Agent listening on plain HTTP (set TLS_* envs for mTLS)", "port", port)
+			slog.Warn("AtlasVPN Node Agent listening on plain HTTP (dev/test mode ONLY)", "port", port)
 			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				slog.Error("Agent HTTP server error", "error", err)
 				os.Exit(1)
@@ -250,8 +306,9 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
-	slog.Info("Shutting down Node Agent...")
-	_ = mgr.SetKillSwitch(true)
+	slog.Info("Routine shutdown of Node Agent (preserving non-killed state)...")
+	close(leaseStop)
+	mgr.Shutdown()
 	_ = srv.Close()
 }
 

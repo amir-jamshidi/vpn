@@ -1,7 +1,26 @@
-# Works out of the box with raw IP (no domain required).
-# When you add a domain later, replace `:80` with `panel.yourdomain.com` for automatic Let's Encrypt HTTPS.
+# France Control Plane Caddyfile
+# 1) Admin panel (:80) is bound privately (127.0.0.1:${PANEL_PORT:-8080} via docker-compose).
+# 2) Public-only origin (:8444) requires mTLS from Iran sub-proxy and exposes ONLY public subscription routes.
+
+{
+	auto_https off
+}
+
 :80 {
 	encode gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	@secret_paths path /sub/* /u/* /api/v1/public/*
+	header @secret_paths {
+		Cache-Control "no-store, no-cache, must-revalidate, private"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+	}
 
 	handle /api/* {
 		reverse_proxy backend:8080
@@ -19,5 +38,62 @@
 		root * /srv/web
 		try_files {path} /index.html
 		file_server
+	}
+}
+
+# Verified private mTLS origin for Iran sub-proxy ONLY — admin routes are strictly denied here.
+https://:8444 {
+	tls /etc/atlasvpn/origin-certs/origin.crt /etc/atlasvpn/origin-certs/origin.key {
+		protocols tls1.3
+		client_auth {
+			mode require_and_verify
+			trust_pool file {
+				pem_file /etc/atlasvpn/ca/ca.crt
+			}
+		}
+	}
+
+	encode gzip
+
+	header {
+		Cache-Control "no-store, no-cache, must-revalidate, private"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+	}
+
+	handle /sub/* {
+		reverse_proxy backend:8080
+	}
+
+	handle /api/v1/public/* {
+		reverse_proxy backend:8080
+	}
+
+	handle /u/* {
+		root * /srv/web
+		rewrite * /index.html
+		file_server
+	}
+
+	handle /assets/* {
+		root * /srv/web
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle /favicon.svg {
+		root * /srv/web
+		file_server
+	}
+
+	handle /favicon.ico {
+		root * /srv/web
+		file_server
+	}
+
+	handle {
+		respond "Not Found" 404
 	}
 }

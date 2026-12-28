@@ -6,26 +6,36 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
+      ATLAS_ENV: ${ATLAS_ENV:-production}
       AGENT_PORT: ${AGENT_PORT:-8443}
       AGENT_TOKEN: ${IRAN_AGENT_TOKEN:?set IRAN_AGENT_TOKEN}
-      TLS_CA_FILE: /etc/atlasvpn/certs/ca.crt
-      TLS_CERT_FILE: /etc/atlasvpn/certs/node.crt
-      TLS_KEY_FILE: /etc/atlasvpn/certs/node.key
+      TLS_CA_FILE: /etc/atlasvpn/certs/ca/ca.crt
+      TLS_CERT_FILE: /etc/atlasvpn/certs/node/node.crt
+      TLS_KEY_FILE: /etc/atlasvpn/certs/node/node.key
     volumes:
-      - ./certs:/etc/atlasvpn/certs:ro
+      - ./certs/ca:/etc/atlasvpn/certs/ca:ro
+      - ./certs/edge-node:/etc/atlasvpn/certs/node:ro
       - xray_iran_data:/etc/xray
 
-  # Lightweight reverse proxy ONLY for Subscription links & User Panel (/sub/*, /u/*, /api/v1/public/*)
-  # Allows users in Iran to open their status page & update v2rayTun even when VPN is disconnected.
+  # Public HTTPS reverse proxy ONLY for Subscription links, User Portal, ACME HTTP-01, and local Persian help/status.
   sub-proxy:
-    image: caddy:2-alpine
+    image: caddy:2.9.1-alpine
     restart: unless-stopped
     ports:
-      - "${SUB_PROXY_PORT:-2096}:80"
+      - "${SUB_BIND_IP:-0.0.0.0}:80:80"
+      - "${SUB_BIND_IP:-0.0.0.0}:${SUB_HTTPS_PORT:-2096}:${SUB_HTTPS_PORT:-2096}"
     environment:
-      FRANCE_PANEL_UPSTREAM: ${FRANCE_PANEL_UPSTREAM:?set FRANCE_PANEL_UPSTREAM}
+      IRAN_PUBLIC_IP: ${IRAN_PUBLIC_IP:?set IRAN_PUBLIC_IP}
+      SUB_HTTPS_PORT: ${SUB_HTTPS_PORT:-2096}
+      FRANCE_ORIGIN_IP: ${FRANCE_ORIGIN_IP:?set FRANCE_ORIGIN_IP}
+      FRANCE_ORIGIN_UPSTREAM: ${FRANCE_ORIGIN_UPSTREAM:?set FRANCE_ORIGIN_UPSTREAM}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs/ca/ca.crt:/etc/atlasvpn/origin-certs/ca.crt:ro
+      - ./certs/sub-proxy:/etc/atlasvpn/origin-certs:ro
+      - ${ACME_LIVE_DIR:-/etc/letsencrypt/live/atlas-ip}:/etc/atlasvpn/tls:ro
+      - ${ACME_WEBROOT_DIR:-/var/www/atlas-acme}:/var/www/acme:ro
+      - ./static:/srv/status:ro
 
 volumes:
   xray_iran_data:

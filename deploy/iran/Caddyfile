@@ -1,17 +1,85 @@
-# Proxies ONLY public user subscription routes to the France Control Plane.
-# Admin panel (/login, /api/v1/nodes, etc.) is NOT exposed on Iran servers.
+# Iran Edge Public Subscription HTTPS Reverse Proxy (P0-02 & P1-09)
+# - Port 80 serves ONLY ACME HTTP-01 challenges (never redirects secret tokens sent over HTTP).
+# - HTTPS port (default 2096, or 443 on a dedicated IP) serves ONLY public subscription/portal routes
+#   using a publicly trusted Let's Encrypt short-lived IP SAN certificate.
+# - Upstream to France Origin uses verified private mTLS (TLS 1.3 + IP SAN check).
+# - Serves a locally hosted Persian help/status page even if France is unreachable.
+
+{
+	auto_https off
+	default_sni {$IRAN_PUBLIC_IP}
+}
+
 :80 {
+	handle /.well-known/acme-challenge/* {
+		root * /var/www/acme
+		file_server
+	}
+	handle {
+		respond "HTTPS required" 426
+	}
+}
+
+https://:{$SUB_HTTPS_PORT:2096} {
+	tls /etc/atlasvpn/tls/fullchain.pem /etc/atlasvpn/tls/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
 	encode gzip
 
+	header {
+		Strict-Transport-Security "max-age=63072000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	@secret_paths path /sub/* /u/* /api/v1/public/*
+	header @secret_paths {
+		Cache-Control "no-store, no-cache, must-revalidate, private"
+		Pragma "no-cache"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+	}
+
+	# Local Persian offline help/status page (works even when France is unreachable)
+	handle /status {
+		root * /srv/status
+		rewrite * /status.html
+		header Cache-Control "no-store"
+		file_server
+	}
+
 	@public_sub {
-		path /sub/* /u/* /api/v1/public/* /assets/* /favicon.ico
+		path /sub/* /u/* /api/v1/public/* /assets/* /favicon.svg /favicon.ico
 	}
 
 	handle @public_sub {
-		reverse_proxy {$FRANCE_PANEL_UPSTREAM}
+		reverse_proxy https://{$FRANCE_ORIGIN_UPSTREAM} {
+			transport http {
+				tls_trusted_ca_certs /etc/atlasvpn/origin-certs/ca.crt
+				tls_client_auth /etc/atlasvpn/origin-certs/sub-proxy.crt /etc/atlasvpn/origin-certs/sub-proxy.key
+				tls_server_name {$FRANCE_ORIGIN_IP}
+			}
+		}
+		handle_errors {
+			@origin_down expression {err.status_code} >= 500
+			handle @origin_down {
+				header Content-Type "text/html; charset=utf-8"
+				header Cache-Control "no-store"
+				header Retry-After "120"
+				root * /srv/status
+				rewrite * /status.html
+				file_server {
+					status 503
+				}
+			}
+		}
 	}
 
 	handle {
-		respond "AtlasVPN Edge" 200
+		root * /srv/status
+		rewrite * /status.html
+		file_server
 	}
 }

@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/atlasvpn/backend/internal/config"
 	"github.com/atlasvpn/backend/internal/models"
+	"github.com/go-chi/chi/v5"
 )
 
 func (h *Handler) DashboardStats(w http.ResponseWriter, r *http.Request) {
@@ -34,16 +36,7 @@ func (h *Handler) DashboardStats(w http.ResponseWriter, r *http.Request) {
 
 	stats.GlobalMultiplier = h.VPN.GetGlobalMultiplier(ctx)
 	stats.TimeFrozen, stats.TimeFrozenAt = h.VPN.GetTimeFreezeState(ctx)
-
-	var ksRaw []byte
-	if err := h.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'global_kill_switch'`).Scan(&ksRaw); err == nil {
-		var ks struct {
-			Enabled bool `json:"enabled"`
-		}
-		if json.Unmarshal(ksRaw, &ks) == nil {
-			stats.GlobalKillSwitch = ks.Enabled
-		}
-	}
+	stats.GlobalKillSwitch = h.VPN.GetGlobalKillSwitchState(ctx)
 
 	rows, err := h.DB.Pool.Query(ctx, `
 		SELECT id, severity, event_type, node_id, message, notified_telegram, created_at
@@ -129,10 +122,26 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid settings payload")
 		return
 	}
-	for k := range req {
+	for k, v := range req {
 		if strings.HasPrefix(k, "bot_") || k == "price_per_gb_toman" {
 			writeError(w, http.StatusForbidden, "از بخش مدیریت ربات استفاده کنید")
 			return
+		}
+		if k == "subscription_config" {
+			var sc struct {
+				PublicBaseURL string `json:"public_base_url"`
+			}
+			if err := json.Unmarshal(v, &sc); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid subscription_config")
+				return
+			}
+			if strings.TrimSpace(sc.PublicBaseURL) != "" {
+				requireHTTPS := h.Cfg != nil && h.Cfg.IsProduction()
+				if err := config.ValidatePublicBaseURL(sc.PublicBaseURL, requireHTTPS); err != nil {
+					writeError(w, http.StatusBadRequest, "آدرس عمومی نامعتبر است: "+err.Error())
+					return
+				}
+			}
 		}
 	}
 	for k, v := range req {
@@ -146,6 +155,7 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	h.RecordAudit(r.Context(), "settings_updated", "system", "settings", nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -154,48 +164,128 @@ func (h *Handler) EmergencyKillAll(w http.ResponseWriter, r *http.Request) {
 		Reason string `json:"reason"`
 	}
 	_ = decodeJSON(r, &req)
-	if err := h.VPN.SetGlobalKillSwitch(r.Context(), true, req.Reason); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	err := h.VPN.SetGlobalKillSwitch(r.Context(), true, req.Reason)
+	h.RecordAudit(r.Context(), "global_kill_switch_on", "system", "global", map[string]any{"reason": req.Reason, "warning": errString(err)})
+	resp := map[string]any{"global_kill_switch": true}
+	if err != nil {
+		resp["warning"] = err.Error()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"global_kill_switch": true})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) EmergencyRestoreAll(w http.ResponseWriter, r *http.Request) {
-	if err := h.VPN.SetGlobalKillSwitch(r.Context(), false, ""); err != nil {
+	err := h.VPN.SetGlobalKillSwitch(r.Context(), false, "")
+	h.RecordAudit(r.Context(), "global_kill_switch_off", "system", "global", map[string]any{"warning": errString(err)})
+	resp := map[string]any{"global_kill_switch": false}
+	if err != nil {
+		resp["warning"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// DownloadBackup is disabled in production per P1-11: the legacy JSON dump exposed secret-bearing
+// tables, omitted orders/transactions/ledger, and could not restore the business.
+// Operators must use deploy/scripts/backup-db.sh (encrypted off-host PostgreSQL backup + WAL).
+func (h *Handler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
+	h.RecordAudit(r.Context(), "legacy_backup_export_blocked", "system", "backup", nil)
+	writeError(w, http.StatusGone, "خروجی JSON قدیمی به دلایل امنیتی و نقص در بازیابی مالی غیرفعال شده است. از اسکریپت بکاپ رمزنگاری‌شده PostgreSQL (deploy/scripts/backup-db.sh) استفاده کنید.")
+}
+
+func (h *Handler) ListSyncJobs(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.DB.Pool.Query(r.Context(), `
+		SELECT j.id, j.node_id, COALESCE(n.name, ''), j.subscription_id, j.action,
+		       j.desired_revision, j.status, j.attempts, j.max_attempts,
+		       j.due_at, j.last_error, j.created_at, j.updated_at
+		FROM node_sync_jobs j
+		LEFT JOIN nodes n ON n.id = j.node_id
+		ORDER BY (j.status = 'failed') DESC, j.id DESC
+		LIMIT 100
+	`)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"global_kill_switch": false})
+	defer rows.Close()
+
+	type syncJobView struct {
+		ID              int64     `json:"id"`
+		NodeID          string    `json:"node_id"`
+		NodeName        string    `json:"node_name"`
+		SubscriptionID  *string   `json:"subscription_id,omitempty"`
+		Action          string    `json:"action"`
+		DesiredRevision int64     `json:"desired_revision"`
+		Status          string    `json:"status"`
+		Attempts        int       `json:"attempts"`
+		MaxAttempts     int       `json:"max_attempts"`
+		DueAt           time.Time `json:"due_at"`
+		LastError       string    `json:"last_error"`
+		CreatedAt       time.Time `json:"created_at"`
+		UpdatedAt       time.Time `json:"updated_at"`
+	}
+	jobs := []syncJobView{}
+	for rows.Next() {
+		var j syncJobView
+		if rows.Scan(&j.ID, &j.NodeID, &j.NodeName, &j.SubscriptionID, &j.Action,
+			&j.DesiredRevision, &j.Status, &j.Attempts, &j.MaxAttempts,
+			&j.DueAt, &j.LastError, &j.CreatedAt, &j.UpdatedAt) == nil {
+			jobs = append(jobs, j)
+		}
+	}
+	writeJSON(w, http.StatusOK, jobs)
 }
 
-func (h *Handler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	exportTable := func(table string) json.RawMessage {
-		var raw []byte
-		q := fmt.Sprintf(`SELECT COALESCE(json_agg(t), '[]'::json) FROM %s t`, table)
-		if err := h.DB.Pool.QueryRow(ctx, q).Scan(&raw); err != nil {
-			return json.RawMessage("[]")
+func (h *Handler) RetrySyncJob(w http.ResponseWriter, r *http.Request) {
+	jobID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || jobID <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid job id")
+		return
+	}
+	tag, err := h.DB.Pool.Exec(r.Context(), `
+		UPDATE node_sync_jobs
+		SET status = 'pending', attempts = 0, due_at = NOW(), leased_until = NULL, last_error = '', updated_at = NOW()
+		WHERE id = $1
+	`, jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "sync job not found")
+		return
+	}
+	h.RecordAudit(r.Context(), "sync_job_retried", "sync_job", strconv.FormatInt(jobID, 10), nil)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "requeued"})
+}
+
+func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.DB.Pool.Query(r.Context(), `
+		SELECT a.id, COALESCE(ad.username, 'system'), a.action, a.target_type, a.target_id, a.details, a.created_at
+		FROM admin_audit_logs a
+		LEFT JOIN admins ad ON ad.id = a.admin_id
+		ORDER BY a.id DESC
+		LIMIT 100
+	`)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+
+	type auditEntry struct {
+		ID         int64           `json:"id"`
+		Username   string          `json:"username"`
+		Action     string          `json:"action"`
+		TargetType string          `json:"target_type"`
+		TargetID   string          `json:"target_id"`
+		Details    json.RawMessage `json:"details"`
+		CreatedAt  time.Time       `json:"created_at"`
+	}
+	entries := []auditEntry{}
+	for rows.Next() {
+		var e auditEntry
+		if rows.Scan(&e.ID, &e.Username, &e.Action, &e.TargetType, &e.TargetID, &e.Details, &e.CreatedAt) == nil {
+			entries = append(entries, e)
 		}
-		return json.RawMessage(raw)
 	}
-
-	payload := map[string]any{
-		"exported_at":     time.Now().UTC().Format(time.RFC3339),
-		"version":         "atlasvpn-v1",
-		"nodes":           exportTable("nodes"),
-		"node_routes":     exportTable("node_routes"),
-		"users":           exportTable("users"),
-		"plans":           exportTable("plans"),
-		"subscriptions":   exportTable("subscriptions"),
-		"system_settings": exportTable("system_settings"),
-	}
-
-	filename := fmt.Sprintf("atlas-backup-%s.json", time.Now().UTC().Format("20060102-1504"))
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.WriteHeader(http.StatusOK)
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(payload)
+	writeJSON(w, http.StatusOK, entries)
 }
