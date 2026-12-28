@@ -49,6 +49,7 @@ func (r *Runner) Start(ctx context.Context) {
 	go r.runTrafficLoop(ctx)
 	go r.runOnlineObservationLoop(ctx)
 	go r.runSyncAndNotifyLoop(ctx)
+	go r.runTunnelLoop(ctx)
 }
 
 // acquireLease ensures only one Control Plane replica executes a given worker loop at a time (P1-11).

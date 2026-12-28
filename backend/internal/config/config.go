@@ -11,32 +11,38 @@ import (
 )
 
 type Config struct {
-	Environment          string // "production" | "development" | "test"
-	Port                 string
-	DatabaseURL          string
-	RedisAddr            string
-	RedisPassword        string
-	JWTSecret            string
-	JWTExpiry            time.Duration
-	AdminUsername        string
-	AdminPassword        string
-	PublicSubBaseURL     string
-	CORSOrigins          []string
-	TrustedProxies       []string
-	CookieSecure         bool
-	AdminMFARequired     bool
-	AllowBackupExport    bool
-	AgentCACertPath      string
-	AgentClientCertPath  string
-	AgentClientKeyPath   string
-	AgentInsecureSkipTLS bool
-	AgentAllowHTTP       bool
-	HealthCheckInterval  time.Duration
-	TrafficPollInterval  time.Duration
-	RateLimitLoginPerMin int
-	RateLimitSubPerMin   int
-	EnableWorkerLoops    bool
-	WorkerInstanceID     string
+	Environment                  string // "production" | "development" | "test"
+	Port                         string
+	DatabaseURL                  string
+	RedisAddr                    string
+	RedisPassword                string
+	JWTSecret                    string
+	JWTExpiry                    time.Duration
+	AdminUsername                string
+	AdminPassword                string
+	PublicSubBaseURL             string
+	CORSOrigins                  []string
+	TrustedProxies               []string
+	CookieSecure                 bool
+	AdminMFARequired             bool
+	AllowBackupExport            bool
+	AgentCACertPath              string
+	AgentClientCertPath          string
+	AgentClientKeyPath           string
+	AgentInsecureSkipTLS         bool
+	AgentAllowHTTP               bool
+	HealthCheckInterval          time.Duration
+	TrafficPollInterval          time.Duration
+	RateLimitLoginPerMin         int
+	RateLimitSubPerMin           int
+	EnableWorkerLoops            bool
+	WorkerInstanceID             string
+	EnableTunnelLinks            bool
+	EnableAutomaticTunnels       bool
+	EnableExperimentalTransports bool
+	EnableKernelLinks            bool
+	EnableProxyProtoV2           bool
+	AllowedWebhookHosts          []string
 }
 
 func Load() *Config {
@@ -71,33 +77,52 @@ func Load() *Config {
 	}
 
 	return &Config{
-		Environment:          env,
-		Port:                 getEnv("PORT", "8080"),
-		DatabaseURL:          getEnv("DATABASE_URL", "postgres://atlasvpn:atlasvpn@localhost:5432/atlasvpn?sslmode=disable"),
-		RedisAddr:            getEnv("REDIS_ADDR", "localhost:6379"),
-		RedisPassword:        getEnv("REDIS_PASSWORD", ""),
-		JWTSecret:            getEnv("JWT_SECRET", ""),
-		JWTExpiry:            time.Duration(getEnvInt("JWT_EXPIRY_HOURS", defaultExpiryHours)) * time.Hour,
-		AdminUsername:        getEnv("ADMIN_USERNAME", "admin"),
-		AdminPassword:        getEnv("ADMIN_PASSWORD", ""),
-		PublicSubBaseURL:     strings.TrimRight(getEnv("PUBLIC_SUB_BASE_URL", ""), "/"),
-		CORSOrigins:          corsOrigins,
-		TrustedProxies:       trustedProxies,
-		CookieSecure:         getEnvBool("COOKIE_SECURE", env == "production"),
-		AdminMFARequired:     getEnvBool("ADMIN_MFA_REQUIRED", false),
-		AllowBackupExport:    getEnvBool("ALLOW_LEGACY_BACKUP_EXPORT", false),
-		AgentCACertPath:      getEnv("AGENT_CA_CERT", ""),
-		AgentClientCertPath:  getEnv("AGENT_CLIENT_CERT", ""),
-		AgentClientKeyPath:   getEnv("AGENT_CLIENT_KEY", ""),
-		AgentInsecureSkipTLS: getEnvBool("AGENT_INSECURE_SKIP_TLS", false),
-		AgentAllowHTTP:       getEnvBool("AGENT_ALLOW_HTTP", env != "production"),
-		HealthCheckInterval:  time.Duration(getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 30)) * time.Second,
-		TrafficPollInterval:  time.Duration(getEnvInt("TRAFFIC_POLL_INTERVAL_SEC", 30)) * time.Second,
-		RateLimitLoginPerMin: getEnvInt("RATE_LIMIT_LOGIN_PER_MIN", 5),
-		RateLimitSubPerMin:   getEnvInt("RATE_LIMIT_SUB_PER_MIN", 60),
-		EnableWorkerLoops:    getEnvBool("ENABLE_WORKERS", true),
-		WorkerInstanceID:     getEnv("WORKER_INSTANCE_ID", fmt.Sprintf("%s-%d", host, os.Getpid())),
+		Environment:                  env,
+		Port:                         getEnv("PORT", "8080"),
+		DatabaseURL:                  getEnv("DATABASE_URL", "postgres://atlasvpn:atlasvpn@localhost:5432/atlasvpn?sslmode=disable"),
+		RedisAddr:                    getEnv("REDIS_ADDR", "localhost:6379"),
+		RedisPassword:                getEnv("REDIS_PASSWORD", ""),
+		JWTSecret:                    getEnv("JWT_SECRET", ""),
+		JWTExpiry:                    time.Duration(getEnvInt("JWT_EXPIRY_HOURS", defaultExpiryHours)) * time.Hour,
+		AdminUsername:                getEnv("ADMIN_USERNAME", "admin"),
+		AdminPassword:                getEnv("ADMIN_PASSWORD", ""),
+		PublicSubBaseURL:             strings.TrimRight(getEnv("PUBLIC_SUB_BASE_URL", ""), "/"),
+		CORSOrigins:                  corsOrigins,
+		TrustedProxies:               trustedProxies,
+		CookieSecure:                 getEnvBool("COOKIE_SECURE", env == "production"),
+		AdminMFARequired:             getEnvBool("ADMIN_MFA_REQUIRED", false),
+		AllowBackupExport:            getEnvBool("ALLOW_LEGACY_BACKUP_EXPORT", false),
+		AgentCACertPath:              getEnv("AGENT_CA_CERT", ""),
+		AgentClientCertPath:          getEnv("AGENT_CLIENT_CERT", ""),
+		AgentClientKeyPath:           getEnv("AGENT_CLIENT_KEY", ""),
+		AgentInsecureSkipTLS:         getEnvBool("AGENT_INSECURE_SKIP_TLS", false),
+		AgentAllowHTTP:               getEnvBool("AGENT_ALLOW_HTTP", env != "production"),
+		HealthCheckInterval:          time.Duration(getEnvInt("HEALTH_CHECK_INTERVAL_SEC", 30)) * time.Second,
+		TrafficPollInterval:          time.Duration(getEnvInt("TRAFFIC_POLL_INTERVAL_SEC", 30)) * time.Second,
+		RateLimitLoginPerMin:         getEnvInt("RATE_LIMIT_LOGIN_PER_MIN", 5),
+		RateLimitSubPerMin:           getEnvInt("RATE_LIMIT_SUB_PER_MIN", 60),
+		EnableWorkerLoops:            getEnvBool("ENABLE_WORKERS", true),
+		WorkerInstanceID:             getEnv("WORKER_INSTANCE_ID", fmt.Sprintf("%s-%d", host, os.Getpid())),
+		EnableTunnelLinks:            getEnvBool("ENABLE_TUNNEL_LINKS", false),
+		EnableAutomaticTunnels:       getEnvBool("ENABLE_AUTOMATIC_TUNNELS", false),
+		EnableExperimentalTransports: getEnvBool("ENABLE_EXPERIMENTAL_TRANSPORTS", false),
+		EnableKernelLinks:            getEnvBool("ENABLE_KERNEL_LINKS", false),
+		EnableProxyProtoV2:           getEnvBool("ENABLE_PROXY_PROTO_V2", false),
+		AllowedWebhookHosts:          splitCSV(getEnv("ALLOWED_WEBHOOK_HOSTS", "")),
 	}
+}
+
+func splitCSV(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (c *Config) IsProduction() bool {

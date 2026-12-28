@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/atlasvpn/backend/internal/models"
@@ -23,15 +25,30 @@ func (h *Handler) ListRoutes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, routes)
 }
 
+// Lock the link through route creation so a concurrent delete cannot
+// pass its last attachment check while this route is being written.
+func lockRouteLink(ctx context.Context, tx pgx.Tx, id *uuid.UUID, edge, exit uuid.UUID) error {
+	if id == nil {
+		return nil
+	}
+	var locked uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM tunnel_links WHERE id=$1 AND edge_node_id=$2 AND exit_node_id=$3 AND state NOT IN ('draining','removed') FOR SHARE`, *id, edge, exit).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("tunnel is draining, removed or belongs to different peers")
+	}
+	return err
+}
+
 func (h *Handler) CreateRoute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name              string    `json:"name"`
-		IranNodeID        uuid.UUID `json:"iran_node_id"`
-		ForeignNodeID     uuid.UUID `json:"foreign_node_id"`
-		ListenPort        int       `json:"listen_port"`
-		TrafficMultiplier float64   `json:"traffic_multiplier"`
-		IsActive          *bool     `json:"is_active"`
-		Priority          int       `json:"priority"`
+		Name              string     `json:"name"`
+		IranNodeID        uuid.UUID  `json:"iran_node_id"`
+		ForeignNodeID     uuid.UUID  `json:"foreign_node_id"`
+		ListenPort        int        `json:"listen_port"`
+		LinkID            *uuid.UUID `json:"link_id,omitempty"`
+		TrafficMultiplier float64    `json:"traffic_multiplier"`
+		IsActive          *bool      `json:"is_active"`
+		Priority          int        `json:"priority"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
@@ -55,11 +72,14 @@ func (h *Handler) CreateRoute(w http.ResponseWriter, r *http.Request) {
 
 	var id uuid.UUID
 	err := pgx.BeginFunc(r.Context(), h.DB.Pool, func(tx pgx.Tx) error {
+		if err := lockRouteLink(r.Context(), tx, req.LinkID, req.IranNodeID, req.ForeignNodeID); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(r.Context(), `
-			INSERT INTO node_routes (name, iran_node_id, foreign_node_id, listen_port, traffic_multiplier, is_active, priority)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO node_routes (name, iran_node_id, foreign_node_id, listen_port, link_id, traffic_multiplier, is_active, priority)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING id
-		`, req.Name, req.IranNodeID, req.ForeignNodeID, req.ListenPort, req.TrafficMultiplier, isActive, req.Priority).Scan(&id); err != nil {
+		`, req.Name, req.IranNodeID, req.ForeignNodeID, req.ListenPort, req.LinkID, req.TrafficMultiplier, isActive, req.Priority).Scan(&id); err != nil {
 			return err
 		}
 		iranID := req.IranNodeID
@@ -94,13 +114,15 @@ func (h *Handler) UpdateRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name              string    `json:"name"`
-		IranNodeID        uuid.UUID `json:"iran_node_id"`
-		ForeignNodeID     uuid.UUID `json:"foreign_node_id"`
-		ListenPort        int       `json:"listen_port"`
-		TrafficMultiplier float64   `json:"traffic_multiplier"`
-		IsActive          bool      `json:"is_active"`
-		Priority          int       `json:"priority"`
+		Name              string     `json:"name"`
+		IranNodeID        uuid.UUID  `json:"iran_node_id"`
+		ForeignNodeID     uuid.UUID  `json:"foreign_node_id"`
+		ListenPort        int        `json:"listen_port"`
+		LinkID            *uuid.UUID `json:"link_id"`
+		ClearLinkID       bool       `json:"clear_link_id"`
+		TrafficMultiplier float64    `json:"traffic_multiplier"`
+		IsActive          bool       `json:"is_active"`
+		Priority          int        `json:"priority"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -124,13 +146,22 @@ func (h *Handler) UpdateRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	req.TrafficMultiplier = 1.0
 
+	linkID := existing.LinkID
+	if req.ClearLinkID {
+		linkID = nil
+	} else if req.LinkID != nil {
+		linkID = req.LinkID
+	}
 	err = pgx.BeginFunc(r.Context(), h.DB.Pool, func(tx pgx.Tx) error {
+		if err := lockRouteLink(r.Context(), tx, linkID, req.IranNodeID, req.ForeignNodeID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(r.Context(), `
 			UPDATE node_routes
-			SET name=$1, iran_node_id=$2, foreign_node_id=$3, listen_port=$4,
-			    traffic_multiplier=$5, is_active=$6, priority=$7, updated_at=NOW()
-			WHERE id=$8
-		`, req.Name, req.IranNodeID, req.ForeignNodeID, req.ListenPort, req.TrafficMultiplier, req.IsActive, req.Priority, id); err != nil {
+			SET name=$1, iran_node_id=$2, foreign_node_id=$3, listen_port=$4, link_id=$5,
+			    traffic_multiplier=$6, is_active=$7, priority=$8, updated_at=NOW()
+			WHERE id=$9
+		`, req.Name, req.IranNodeID, req.ForeignNodeID, req.ListenPort, linkID, req.TrafficMultiplier, req.IsActive, req.Priority, id); err != nil {
 			return err
 		}
 		iranID := req.IranNodeID

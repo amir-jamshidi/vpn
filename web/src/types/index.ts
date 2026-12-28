@@ -29,13 +29,34 @@ export interface NodeRouteItem {
   foreign_region?: string;
   foreign_status?: "online" | "degraded" | "offline" | "killed";
   listen_port: number;
+  link_id?: string | null;
   traffic_multiplier: number;
   is_active: boolean;
   priority: number;
   last_latency_ms: number;
   last_checked_at: string | null;
+  last_e2e_ok?: boolean | null;
+  last_e2e_revision?: number;
+  last_e2e_direction?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface AgentCapabilities {
+  agent_version?: string;
+  xray_version?: string;
+  tunnel_engine: boolean;
+  supported_modes?: string[];
+  supported_transports?: string[];
+  experimental_transports?: string[];
+  kernel_helper_available?: boolean;
+  supported_kernel_modes?: string[];
+  supports_proxy_proto_v2?: boolean;
+  supports_service_maps?: boolean;
+  supports_tls_compat_profile?: boolean;
+  host_arch?: string;
+  host_os?: string;
+  host_fingerprint?: string;
 }
 
 export interface NodeItem {
@@ -69,6 +90,10 @@ export interface NodeItem {
   disk_percent: number;
   active_connections: number;
   total_traffic_bytes: number;
+  agent_version?: string;
+  xray_version?: string;
+  capabilities?: AgentCapabilities;
+  host_fingerprint?: string;
 }
 
 export interface SubscriptionItem {
@@ -179,4 +204,230 @@ export interface PublicSubInfo {
     protocol: string;
     uri: string;
   }[];
+}
+
+export type TunnelMode = "forward" | "reverse" | "automatic" | "kernel";
+export type TunnelTransport =
+  | "tls"
+  | "ws"
+  | "grpc"
+  | "tcp"
+  | "quic"
+  | "kcp"
+  | "ssh"
+  | "stealth"
+  | "dns_udp"
+  | "icmp";
+
+export interface TunnelFeatureFlags {
+  tunnels_enabled: boolean;
+  automatic_mode_enabled: boolean;
+  experimental_transports_enabled: boolean;
+  kernel_links_enabled: boolean;
+  proxy_protocol_v2_enabled: boolean;
+}
+
+export interface TunnelEndpointItem {
+  id?: string;
+  direction: "forward" | "reverse";
+  position: number;
+  peer_address: string;
+  port: number;
+  transport: TunnelTransport;
+  options?: Record<string, unknown>;
+  credential_ref?: string;
+  is_active?: boolean;
+}
+
+export interface TunnelDirectionHealth {
+  direction: string;
+  healthy: boolean;
+  desired_carriers: number;
+  live_carriers: number;
+  active_streams: number;
+  latency_ms: number;
+  endpoint_id?: string;
+  transport?: string;
+  last_checked_at?: string | null;
+  failure_class?: string;
+}
+
+export interface TunnelLinkHealth {
+  revision: number;
+  redundancy_state?: "both_healthy" | "degraded_redundancy" | "single_healthy" | "down" | "unknown";
+  active_direction?: string;
+  desired_carriers: number;
+  live_carriers: number;
+  active_streams: number;
+  bytes_sent: number;
+  bytes_received: number;
+  overhead_bytes?: number;
+  reconnects: number;
+  stalls: number;
+  age_seconds: number;
+  rtt_ms?: number | null;
+  last_success_at?: string | null;
+  last_failure_class?: string;
+  directions?: TunnelDirectionHealth[];
+}
+
+export interface TunnelLinkItem {
+  id: string;
+  name: string;
+  edge_node_id: string;
+  edge_node_name?: string;
+  edge_public_ip?: string;
+  exit_node_id: string;
+  exit_node_name?: string;
+  exit_public_ip?: string;
+  exit_region?: string;
+  mode: TunnelMode;
+  preset: "balanced" | "low_latency" | "high_concurrency" | "throughput";
+  carrier_count: number;
+  forward_slots?: number;
+  reverse_slots?: number;
+  kernel_mode?: string | null;
+  loopback_port: number;
+  enabled: boolean;
+  revision: number;
+  state: "planned" | "prepared" | "verifying" | "active" | "draining" | "removed" | "failed";
+  observed_active_direction: string;
+  config_options?: {
+    lab_mode?: boolean;
+    tls_compat?: {
+      enabled?: boolean;
+      client_hello_fragment?: boolean;
+      fragment_length?: number;
+      fragment_delay_ms?: number;
+      preset_name?: string;
+    };
+  };
+  last_switch_at?: string | null;
+  last_switch_reason?: string;
+  switch_count: number;
+  monthly_budget_bytes: number;
+  monthly_used_bytes: number;
+  budget_stop_on_cap: boolean;
+  budget_warn_percent: number;
+  budget_reset_day: number;
+  budget_stopped_at?: string | null;
+  last_health: TunnelLinkHealth;
+  endpoints: TunnelEndpointItem[];
+  attached_route_ids?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TunnelPlanPreview {
+  plan_id: string;
+  link_id?: string | null;
+  action: string;
+  base_revision: number;
+  target_revision: number;
+  edge_host: string;
+  exit_host: string;
+  mode: TunnelMode;
+  forward_slots: number;
+  reverse_slots: number;
+  loopback_target: string;
+  port_changes: string[];
+  firewall_changes: string[];
+  credentials_required: string[];
+  affected_route_ids: string[];
+  affected_route_names: string[];
+  expected_interruption: string;
+  rollback_steps: string[];
+  warnings?: string[];
+  expires_at: string;
+}
+
+export interface TunnelJobItem {
+  id: string;
+  link_id: string;
+  action: string;
+  target_revision: number;
+  state: string;
+  edge_node_id: string;
+  exit_node_id: string;
+  edge_ack_revision: number;
+  exit_ack_revision: number;
+  edge_status: string;
+  exit_status: string;
+  attempts: number;
+  max_attempts: number;
+  last_error?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TopologyLayout {
+  id: string;
+  version: number;
+  nodes_json: Record<string, { x: number; y: number }>;
+  viewport_json: { x: number; y: number; zoom: number };
+  updated_at?: string;
+}
+
+export interface DiagnosticFinding {
+  id: string;
+  category: string;
+  severity: "info" | "warning" | "critical";
+  target_type: string;
+  target_id: string;
+  target_name: string;
+  summary: string;
+  repairable: boolean;
+  repair_kind?: string;
+}
+
+export interface AlertWebhookItem {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  min_severity: "info" | "warning" | "critical";
+  last_status_code: number;
+  last_error?: string;
+  failure_count: number;
+  last_sent_at?: string | null;
+}
+
+export interface FleetGrantItem {
+  id: string;
+  expected_host: string;
+  role: "iran_edge" | "foreign_exit";
+  region: string;
+  node_name: string;
+  expires_at: string;
+  used_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface PathBenchmarkItem {
+  id: string;
+  source_node_id: string;
+  target_node_id?: string | null;
+  kind: "host" | "path";
+  direction?: string;
+  transport?: string;
+  region?: string;
+  auth_ms: number;
+  ttfb_ms: number;
+  loss_percent: number;
+  cpu_percent: number;
+  mem_mb: number;
+  sample_count: number;
+  status: string;
+  error_message?: string;
+  created_at: string;
+}
+
+export interface CertStatusItem {
+  name: string;
+  path: string;
+  present: boolean;
+  subject?: string;
+  not_after?: string | null;
+  days_remaining: number;
 }

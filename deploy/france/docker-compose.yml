@@ -106,11 +106,16 @@ services:
       TLS_CA_FILE: /etc/atlasvpn/certs/ca/ca.crt
       TLS_CERT_FILE: /etc/atlasvpn/certs/node/node.crt
       TLS_KEY_FILE: /etc/atlasvpn/certs/node/node.key
+      ENABLE_TUNNEL_ENGINE: ${ENABLE_TUNNEL_ENGINE:-false}
+      LINK_CA_FILE: ${LINK_CA_FILE:-}
+      LINK_CERT_FILE: ${LINK_CERT_FILE:-}
+      LINK_KEY_FILE: ${LINK_KEY_FILE:-}
     volumes:
-      # Scoped certificate mounts: exit agent + bridge identity ONLY (never control-plane.key).
+      # Scoped certificate mounts: exit agent + bridge + link identity ONLY (never control-plane.key or ca.key).
       - ./certs/ca:/etc/atlasvpn/certs/ca:ro
       - ./certs/exit-node:/etc/atlasvpn/certs/node:ro
       - ./certs/bridge:/etc/atlasvpn/certs/bridge:ro
+      - ./certs/link:/etc/atlasvpn/certs/link:ro
       - xray_france_data:/etc/xray
 
 volumes:

@@ -54,48 +54,53 @@ type RealityConfig struct {
 	Dest         string `json:"dest,omitempty"`
 	Fingerprint  string `json:"fingerprint,omitempty"`
 	Flow         string `json:"flow,omitempty"`
-	BridgeUUID   string `json:"bridge_uuid,omitempty"`   // Dedicated secret for Iran -> Foreign exit tunnel auth
+	BridgeUUID   string `json:"bridge_uuid,omitempty"`    // Dedicated secret for Iran -> Foreign exit tunnel auth
 	CFWorkerHost string `json:"cf_worker_host,omitempty"` // Quarantined & rejected in production (P0-01)
 	CFWorkerPath string `json:"cf_worker_path,omitempty"` // Quarantined & rejected in production (P0-01)
 }
 
 type Node struct {
-	ID                    uuid.UUID       `json:"id"`
-	Name                  string          `json:"name"`
-	Role                  string          `json:"role"` // "iran_edge" | "foreign_exit"
-	Region                string          `json:"region"`
-	PublicIP              string          `json:"public_ip"`
-	Domain                string          `json:"domain"`
-	ListenBindIP          string          `json:"listen_bind_ip,omitempty"`
-	AgentPort             int             `json:"agent_port"`
-	AgentToken            string          `json:"agent_token,omitempty"`
-	BridgeSecret          string          `json:"bridge_secret,omitempty"`
-	XrayPort              int             `json:"xray_port"`
-	Protocol              string          `json:"protocol"`
-	ProtocolConfig        json.RawMessage `json:"protocol_config"`
-	TrafficMultiplier     float64         `json:"traffic_multiplier"`
-	UpstreamNodeID        *uuid.UUID      `json:"upstream_node_id"`
-	UpstreamNodeName      string          `json:"upstream_node_name,omitempty"`
-	AllowDirectExit       bool            `json:"allow_direct_exit"`
-	IsActive              bool            `json:"is_active"`
-	IsKilled              bool            `json:"is_killed"`
-	Status                string          `json:"status"` // "online" | "degraded" | "offline" | "killed"
-	DesiredRevision       int64           `json:"desired_revision,omitempty"`
-	AppliedRevision       int64           `json:"applied_revision,omitempty"`
-	LastSyncAt            *time.Time      `json:"last_sync_at,omitempty"`
-	LastSyncError         string          `json:"last_sync_error,omitempty"`
-	LastSeenAt            *time.Time      `json:"last_seen_at"`
-	LastLatencyMs         int             `json:"last_latency_ms"`
-	CPUPercent            float64         `json:"cpu_percent"`
-	RAMPercent            float64         `json:"ram_percent"`
-	DiskPercent           float64         `json:"disk_percent"`
-	ActiveConnections     int             `json:"active_connections"`
-	TotalTrafficBytes     int64           `json:"total_traffic_bytes"`
-	ConsecutiveFailures   int             `json:"consecutive_failures,omitempty"`
-	ConsecutiveSuccesses  int             `json:"consecutive_successes,omitempty"`
-	FailoverCooldownUntil *time.Time      `json:"failover_cooldown_until,omitempty"`
-	CreatedAt             time.Time       `json:"created_at"`
-	UpdatedAt             time.Time       `json:"updated_at"`
+	ID                    uuid.UUID         `json:"id"`
+	Name                  string            `json:"name"`
+	Role                  string            `json:"role"` // "iran_edge" | "foreign_exit"
+	Region                string            `json:"region"`
+	PublicIP              string            `json:"public_ip"`
+	Domain                string            `json:"domain"`
+	ListenBindIP          string            `json:"listen_bind_ip,omitempty"`
+	AgentPort             int               `json:"agent_port"`
+	AgentToken            string            `json:"agent_token,omitempty"`
+	BridgeSecret          string            `json:"bridge_secret,omitempty"`
+	XrayPort              int               `json:"xray_port"`
+	Protocol              string            `json:"protocol"`
+	ProtocolConfig        json.RawMessage   `json:"protocol_config"`
+	TrafficMultiplier     float64           `json:"traffic_multiplier"`
+	UpstreamNodeID        *uuid.UUID        `json:"upstream_node_id"`
+	UpstreamNodeName      string            `json:"upstream_node_name,omitempty"`
+	AllowDirectExit       bool              `json:"allow_direct_exit"`
+	IsActive              bool              `json:"is_active"`
+	IsKilled              bool              `json:"is_killed"`
+	Status                string            `json:"status"` // "online" | "degraded" | "offline" | "killed"
+	DesiredRevision       int64             `json:"desired_revision,omitempty"`
+	AppliedRevision       int64             `json:"applied_revision,omitempty"`
+	LastSyncAt            *time.Time        `json:"last_sync_at,omitempty"`
+	LastSyncError         string            `json:"last_sync_error,omitempty"`
+	LastSeenAt            *time.Time        `json:"last_seen_at"`
+	LastLatencyMs         int               `json:"last_latency_ms"`
+	CPUPercent            float64           `json:"cpu_percent"`
+	RAMPercent            float64           `json:"ram_percent"`
+	DiskPercent           float64           `json:"disk_percent"`
+	ActiveConnections     int               `json:"active_connections"`
+	TotalTrafficBytes     int64             `json:"total_traffic_bytes"`
+	ConsecutiveFailures   int               `json:"consecutive_failures,omitempty"`
+	ConsecutiveSuccesses  int               `json:"consecutive_successes,omitempty"`
+	FailoverCooldownUntil *time.Time        `json:"failover_cooldown_until,omitempty"`
+	AgentVersion          string            `json:"agent_version,omitempty"`
+	XrayVersion           string            `json:"xray_version,omitempty"`
+	Capabilities          AgentCapabilities `json:"capabilities,omitempty"`
+	HostFingerprint       string            `json:"host_fingerprint,omitempty"`
+	LastBenchmark         json.RawMessage   `json:"last_benchmark,omitempty"`
+	CreatedAt             time.Time         `json:"created_at"`
+	UpdatedAt             time.Time         `json:"updated_at"`
 }
 
 // RedactSecrets strips private secrets before returning Node rows in list views (P0-03).
@@ -125,6 +130,7 @@ type NodeRoute struct {
 	ForeignRegion         string     `json:"foreign_region,omitempty"`
 	ForeignStatus         string     `json:"foreign_status,omitempty"`
 	ListenPort            int        `json:"listen_port"`
+	LinkID                *uuid.UUID `json:"link_id,omitempty"`
 	TrafficMultiplier     float64    `json:"traffic_multiplier"`
 	IsActive              bool       `json:"is_active"`
 	Priority              int        `json:"priority"`
@@ -134,6 +140,8 @@ type NodeRoute struct {
 	ConsecutiveSuccesses  int        `json:"consecutive_successes,omitempty"`
 	LastE2EOK             *bool      `json:"last_e2e_ok,omitempty"`
 	LastE2ECheckedAt      *time.Time `json:"last_e2e_checked_at,omitempty"`
+	LastE2ERevision       int64      `json:"last_e2e_revision,omitempty"`
+	LastE2EDirection      string     `json:"last_e2e_direction,omitempty"`
 	FailoverCooldownUntil *time.Time `json:"failover_cooldown_until,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 	UpdatedAt             time.Time  `json:"updated_at"`
@@ -179,34 +187,34 @@ type SubscriptionProfile struct {
 }
 
 type Subscription struct {
-	ID                  uuid.UUID             `json:"id"`
-	UserID              uuid.UUID             `json:"user_id"`
-	UserDisplayName     string                `json:"user_display_name,omitempty"`
-	UserBanned          bool                  `json:"user_banned,omitempty"`
-	PlanID              *uuid.UUID            `json:"plan_id"`
-	Name                string                `json:"name"`
-	SubToken            string                `json:"sub_token"`
-	XrayUUID            uuid.UUID             `json:"xray_uuid"`
-	Status              string                `json:"status"` // "active" | "disabled" | "expired" | "limited" | "revoked"
-	ProvisioningState   string                `json:"provisioning_state,omitempty"` // "pending" | "ready" | "failed"
-	ProvisionedAt       *time.Time            `json:"provisioned_at,omitempty"`
-	DataLimitBytes      int64                 `json:"data_limit_bytes"`
-	RawUsedBytes        int64                 `json:"raw_used_bytes"`
-	BilledUsedBytes     int64                 `json:"billed_used_bytes"`
-	TrafficMultiplier   float64               `json:"traffic_multiplier"`
-	ExpiresAt           *time.Time            `json:"expires_at"`
-	MaxConnections      int                   `json:"max_connections"`
-	LastOnlineAt        *time.Time            `json:"last_online_at"`
-	OnlineIPCount       int                   `json:"online_ip_count"`
-	IranDirect          bool                  `json:"iran_direct"`
-	IsTrial             bool                  `json:"is_trial"`
-	AllowedNodeIDs      []uuid.UUID           `json:"allowed_node_ids,omitempty"`
-	Profiles            []SubscriptionProfile `json:"profiles,omitempty"`
-	SupportRef          string                `json:"support_ref,omitempty"`
-	Note                string                `json:"note"`
-	SubURL              string                `json:"sub_url,omitempty"`
-	CreatedAt           time.Time             `json:"created_at"`
-	UpdatedAt           time.Time             `json:"updated_at"`
+	ID                uuid.UUID             `json:"id"`
+	UserID            uuid.UUID             `json:"user_id"`
+	UserDisplayName   string                `json:"user_display_name,omitempty"`
+	UserBanned        bool                  `json:"user_banned,omitempty"`
+	PlanID            *uuid.UUID            `json:"plan_id"`
+	Name              string                `json:"name"`
+	SubToken          string                `json:"sub_token"`
+	XrayUUID          uuid.UUID             `json:"xray_uuid"`
+	Status            string                `json:"status"`                       // "active" | "disabled" | "expired" | "limited" | "revoked"
+	ProvisioningState string                `json:"provisioning_state,omitempty"` // "pending" | "ready" | "failed"
+	ProvisionedAt     *time.Time            `json:"provisioned_at,omitempty"`
+	DataLimitBytes    int64                 `json:"data_limit_bytes"`
+	RawUsedBytes      int64                 `json:"raw_used_bytes"`
+	BilledUsedBytes   int64                 `json:"billed_used_bytes"`
+	TrafficMultiplier float64               `json:"traffic_multiplier"`
+	ExpiresAt         *time.Time            `json:"expires_at"`
+	MaxConnections    int                   `json:"max_connections"`
+	LastOnlineAt      *time.Time            `json:"last_online_at"`
+	OnlineIPCount     int                   `json:"online_ip_count"`
+	IranDirect        bool                  `json:"iran_direct"`
+	IsTrial           bool                  `json:"is_trial"`
+	AllowedNodeIDs    []uuid.UUID           `json:"allowed_node_ids,omitempty"`
+	Profiles          []SubscriptionProfile `json:"profiles,omitempty"`
+	SupportRef        string                `json:"support_ref,omitempty"`
+	Note              string                `json:"note"`
+	SubURL            string                `json:"sub_url,omitempty"`
+	CreatedAt         time.Time             `json:"created_at"`
+	UpdatedAt         time.Time             `json:"updated_at"`
 }
 
 type NodeHealthLog struct {
@@ -270,7 +278,7 @@ type SupportContact struct {
 type PublicSubInfo struct {
 	BrandName           string         `json:"brand_name"`
 	Name                string         `json:"name"`
-	Status              string         `json:"status"`            // "active" | "pending" | "frozen" | "limited" | "expired" | "disabled" | "revoked" | "unavailable"
+	Status              string         `json:"status"` // "active" | "pending" | "frozen" | "limited" | "expired" | "disabled" | "revoked" | "unavailable"
 	EntitlementReason   string         `json:"entitlement_reason,omitempty"`
 	ProvisioningState   string         `json:"provisioning_state,omitempty"`
 	TimeFrozen          bool           `json:"time_frozen"`

@@ -17,9 +17,12 @@ fi
 
 CONTROL_PLANE_IP="${CONTROL_PLANE_IP:-}"
 EDGE_NODE_IPS="${EDGE_NODE_IPS:-}"
+EXIT_NODE_IPS="${EXIT_NODE_IPS:-}"
 ADMIN_ALLOW_CIDR="${ADMIN_ALLOW_CIDR:-}"
 SUB_HTTPS_PORT="${SUB_HTTPS_PORT:-2096}"
-EXTRA_ROUTE_PORTS="${EXTRA_ROUTE_PORTS:-}" # Comma-separated explicit VLESS route ports, e.g. "2053,2083"
+EXTRA_ROUTE_PORTS="${EXTRA_ROUTE_PORTS:-}"     # Comma-separated explicit VLESS route ports, e.g. "2053,2083"
+FORWARD_TUNNEL_PORTS="${FORWARD_TUNNEL_PORTS:-}" # Comma-separated exit carrier ports (e.g. "19443/tcp,19445/udp")
+REVERSE_TUNNEL_PORTS="${REVERSE_TUNNEL_PORTS:-}" # Comma-separated edge reverse carrier ports (restricted to EXIT_NODE_IPS)
 
 echo "[1/5] Updating system and enabling TCP BBR + PMTUD..."
 apt-get update -y
@@ -78,6 +81,17 @@ if [[ "$ROLE" == "france" ]]; then
     if [[ -n "$edge_ip" ]]; then
       ufw allow from "$edge_ip" to any port 2087 proto tcp comment 'AtlasVPN Bridge (authorized edge)'
       ufw allow from "$edge_ip" to any port 8444 proto tcp comment 'AtlasVPN Origin mTLS (authorized edge)'
+      # Optional peer-restricted forward tunnel carrier listeners on Exit
+      IFS=',' read -ra FPORTS <<< "$FORWARD_TUNNEL_PORTS"
+      for fp in "${FPORTS[@]}"; do
+        fp="$(echo "$fp" | xargs)"
+        if [[ -n "$fp" ]]; then
+          p_num="${fp%%/*}"
+          p_proto="${fp##*/}"
+          [[ "$p_proto" == "$p_num" ]] && p_proto="tcp"
+          ufw allow from "$edge_ip" to any port "$p_num" proto "$p_proto" comment "AtlasVPN Forward Carrier (${fp})"
+        fi
+      done
     fi
   done
 else
@@ -91,6 +105,24 @@ else
     rp="$(echo "$rp" | xargs)"
     if [[ "$rp" =~ ^[0-9]+$ ]] && (( rp >= 1 && rp <= 65535 )); then
       ufw allow "${rp}/tcp" comment "Xray VLESS REALITY route ${rp}"
+    fi
+  done
+
+  # Optional peer-restricted reverse/automatic tunnel carrier listeners on Iran Edge (ONLY from authorized EXIT_NODE_IPS!)
+  IFS=',' read -ra EXITS <<< "$EXIT_NODE_IPS"
+  for exit_ip in "${EXITS[@]}"; do
+    exit_ip="$(echo "$exit_ip" | xargs)"
+    if [[ -n "$exit_ip" ]]; then
+      IFS=',' read -ra RPORTS <<< "$REVERSE_TUNNEL_PORTS"
+      for rp in "${RPORTS[@]}"; do
+        rp="$(echo "$rp" | xargs)"
+        if [[ -n "$rp" ]]; then
+          p_num="${rp%%/*}"
+          p_proto="${rp##*/}"
+          [[ "$p_proto" == "$p_num" ]] && p_proto="tcp"
+          ufw allow from "$exit_ip" to any port "$p_num" proto "$p_proto" comment "AtlasVPN Reverse Carrier (${rp})"
+        fi
+      done
     fi
   done
 fi

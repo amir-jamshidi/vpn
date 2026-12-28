@@ -4,6 +4,8 @@ import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   BarChart3,
+  GitBranch,
+  Languages,
   Send,
   KeyRound,
   LayoutDashboard,
@@ -12,22 +14,27 @@ import {
   Server,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { AtlasLogo } from "@/components/AtlasLogo";
 import { ConfirmModal } from "@/components/ui/primitives";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const navItems = [
-  { to: "/", label: "داشبورد", icon: LayoutDashboard },
-  { to: "/nodes", label: "سرورها و مسیرها", icon: Server },
-  { to: "/subscriptions", label: "اشتراک‌ها و پلن‌ها", icon: KeyRound },
-  { to: "/telegram", label: "ربات تلگرام", icon: Send },
-  { to: "/finance", label: "مالی و حسابداری", icon: BarChart3 },
-  { to: "/settings", label: "تنظیمات", icon: Settings },
+  { to: "/", key: "nav.dashboard", icon: LayoutDashboard },
+  { to: "/nodes", key: "nav.nodes", icon: Server },
+  { to: "/topology", key: "nav.topology", icon: GitBranch, superadminOnly: true },
+  { to: "/diagnostics", key: "nav.diagnostics", icon: ShieldCheck, superadminOnly: true },
+  { to: "/subscriptions", key: "nav.subscriptions", icon: KeyRound },
+  { to: "/telegram", key: "nav.telegram", icon: Send, superadminOnly: true },
+  { to: "/finance", key: "nav.finance", icon: BarChart3, superadminOnly: true },
+  { to: "/settings", key: "nav.settings", icon: Settings },
 ];
 
 export function AdminLayout() {
+  const { locale, setLocale, t } = useI18n();
   const { data: mainAdmin } = useQuery({
     queryKey: ["main-admin"],
     queryFn: async () => {
@@ -59,7 +66,7 @@ export function AdminLayout() {
           <AtlasLogo size={36} />
           <div>
             <h1 className="text-base font-bold tracking-tight text-white">Atlas</h1>
-            <p className="text-[11px] text-zinc-500">مرکز کنترل شبکه</p>
+            <p className="text-[11px] text-zinc-500">{t("app.subtitle")}</p>
           </div>
         </div>
         <button
@@ -72,7 +79,7 @@ export function AdminLayout() {
 
       <nav className="flex-1 space-y-1">
         {navItems.map((item) => {
-          if ((item.to === "/telegram" || item.to === "/finance") && !mainAdmin) return null;
+          if (item.superadminOnly && !mainAdmin) return null;
           const Icon = item.icon;
           const active = pathname === item.to;
           return (
@@ -91,20 +98,33 @@ export function AdminLayout() {
                 <span className="absolute right-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-l-full bg-sky-400" />
               )}
               <Icon className={cn("h-4 w-4 transition-colors", active ? "text-sky-400" : "text-zinc-500")} />
-              {item.label}
+              {t(item.key)}
             </Link>
           );
         })}
       </nav>
 
       <div className="border-t border-white/[0.06] pt-4 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => setLocale(locale === "fa" ? "en" : "fa")}
+          className="flex w-full items-center justify-between rounded-xl px-3.5 py-2 text-xs text-zinc-300 hover:bg-white/[0.05] transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <Languages className="h-4 w-4 text-sky-400" />
+            {locale === "fa" ? "زبان پنل" : "Language"}
+          </span>
+          <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-semibold uppercase" dir="ltr">
+            {locale === "fa" ? "FA → EN" : "EN → FA"}
+          </span>
+        </button>
         <Link
           to="/settings"
           onClick={() => setMobileOpen(false)}
           className="flex items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-medium text-red-400/90 hover:bg-red-500/10 hover:text-red-300 transition-colors"
         >
           <ShieldAlert className="h-4 w-4" />
-          خاموشی اضطراری
+          {t("nav.killswitch")}
         </Link>
         <button
           type="button"
@@ -115,7 +135,7 @@ export function AdminLayout() {
           className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100 transition-colors cursor-pointer"
         >
           <LogOut className="h-4 w-4" />
-          خروج از حساب
+          {t("nav.logout")}
         </button>
       </div>
     </>

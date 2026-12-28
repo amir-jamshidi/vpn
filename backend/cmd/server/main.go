@@ -102,6 +102,7 @@ func main() {
 	r.Route("/api/v1", func(r chi.Router) {
 		// Public endpoints (no admin auth required)
 		r.Post("/auth/login", h.Login)
+		r.Post("/fleet/enroll", h.RedeemFleetEnrollment)
 		r.With(handlers.SecretPathHeaders, subRateLimiter.Middleware(cfg.TrustedProxies)).
 			Get("/public/sub/{token}", h.PublicSubJSON)
 
@@ -181,6 +182,49 @@ func main() {
 				r.Post("/routes", h.CreateRoute)
 				r.Put("/routes/{id}", h.UpdateRoute)
 				r.Delete("/routes/{id}", h.DeleteRoute)
+
+				// Tunnel links, two-peer orchestration, multi-exit route policy groups
+				r.Get("/tunnels", h.ListTunnels)
+				r.Post("/tunnels/plan", h.PlanTunnel)
+				r.Post("/tunnels/apply", h.ApplyTunnel)
+				r.Get("/tunnels/jobs", h.ListTunnelJobs)
+				r.Post("/tunnels/jobs/{id}/retry", h.RetryTunnelJob)
+				r.Get("/tunnels/{id}", h.GetTunnel)
+				r.Get("/tunnels/{id}/status", h.TunnelStatus)
+				r.Post("/tunnels/{id}/drain", h.DrainTunnel)
+				r.Post("/tunnels/{id}/rollback", h.RollbackTunnel)
+				r.Delete("/tunnels/{id}", h.DeleteTunnel)
+				r.Post("/tunnels/{id}/action", h.TunnelAction)
+				r.Get("/tunnels/{id}/logs", h.TunnelLogs)
+				r.Post("/tunnels/{id}/budget-reset", h.ResetTunnelBudget)
+
+				r.Get("/tunnel-groups", h.ListTunnelGroups)
+				r.Post("/tunnel-groups", h.CreateTunnelGroup)
+				r.Delete("/tunnel-groups/{id}", h.DeleteTunnelGroup)
+
+				// Visual topology versioned layout (strictly separate from live state)
+				r.Get("/topology/layout", h.GetTopologyLayout)
+				r.Put("/topology/layout", h.UpdateTopologyLayout)
+
+				// Fleet controller: enrollment grants, resumable install/update/readdress jobs, benchmarks, releases
+				r.Get("/fleet/grants", h.ListFleetGrants)
+				r.Post("/fleet/grants", h.CreateFleetGrant)
+				r.Delete("/fleet/grants/{id}", h.RevokeFleetGrant)
+				r.Get("/fleet/jobs", h.ListFleetJobs)
+				r.Post("/fleet/jobs", h.CreateFleetJob)
+				r.Post("/fleet/jobs/{id}/cancel", h.CancelFleetJob)
+				r.Get("/fleet/benchmarks", h.ListBenchmarks)
+				r.Post("/fleet/benchmarks", h.RunNodeBenchmark)
+				r.Get("/fleet/releases", h.CheckReleases)
+
+				// Operations diagnostics, scoped repairs, webhooks, E2E probe evidence, certificates
+				r.Get("/diagnostics/report", h.GetDiagnosticsReport)
+				r.Post("/diagnostics/repair", h.ApplyDiagnosticRepair)
+				r.Post("/diagnostics/e2e-report", h.IngestE2EProbeResult)
+				r.Get("/diagnostics/webhooks", h.ListWebhooks)
+				r.Post("/diagnostics/webhooks", h.CreateWebhook)
+				r.Delete("/diagnostics/webhooks/{id}", h.DeleteWebhook)
+				r.Get("/settings/certs", h.GetCertStatus)
 
 				r.Post("/subscriptions/{id}/reveal", h.RevealSubscriptionCredentials)
 			})

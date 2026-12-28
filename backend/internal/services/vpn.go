@@ -125,7 +125,7 @@ func (s *VPNService) GetSubSettings(ctx context.Context) (baseURL, brandName str
 	return
 }
 
-// LoadEntitlementSnapshot captures a consistent snapshot of system state, nodes, and routes for EvaluateEntitlement.
+// LoadEntitlementSnapshot captures a consistent snapshot of system state, nodes, routes, and tunnel links for EvaluateEntitlement.
 func (s *VPNService) LoadEntitlementSnapshot(ctx context.Context) (EntitlementSnapshot, error) {
 	nodes, err := s.ListNodes(ctx, false)
 	if err != nil {
@@ -134,6 +134,12 @@ func (s *VPNService) LoadEntitlementSnapshot(ctx context.Context) (EntitlementSn
 	routes, err := s.ListRoutes(ctx, false)
 	if err != nil {
 		return EntitlementSnapshot{}, err
+	}
+	links, err := s.ListTunnelLinks(ctx)
+	if err != nil {
+		// Withdraw only linked routes. Unrelated revocations still need to reach Xray.
+		slog.Warn("Tunnel snapshot unavailable, withholding linked routes", "error", err)
+		links = nil
 	}
 	frozen, frozenAt := s.GetTimeFreezeState(ctx)
 	return EntitlementSnapshot{
@@ -144,6 +150,7 @@ func (s *VPNService) LoadEntitlementSnapshot(ctx context.Context) (EntitlementSn
 		AutoFailover:     s.IsAutoFailoverEnabled(ctx),
 		Nodes:            nodes,
 		Routes:           routes,
+		TunnelLinks:      links,
 	}, nil
 }
 
@@ -221,6 +228,7 @@ func (s *VPNService) ListActiveSubscriptionsWithSnapshot(ctx context.Context, sn
 
 func (s *VPNService) GetNodeByID(ctx context.Context, id uuid.UUID) (*models.Node, error) {
 	var n models.Node
+	var capsRaw []byte
 	err := s.DB.Pool.QueryRow(ctx, `
 		SELECT id, name, role, region, public_ip, domain, COALESCE(listen_bind_ip, '0.0.0.0'),
 		       agent_port, agent_token, COALESCE(bridge_secret, ''),
@@ -231,6 +239,8 @@ func (s *VPNService) GetNodeByID(ctx context.Context, id uuid.UUID) (*models.Nod
 		       last_seen_at, last_latency_ms,
 		       cpu_percent, ram_percent, disk_percent, active_connections, total_traffic_bytes,
 		       COALESCE(consecutive_failures, 0), COALESCE(consecutive_successes, 0), failover_cooldown_until,
+		       COALESCE(agent_version, ''), COALESCE(xray_version, ''), COALESCE(capabilities_json, '{}'::jsonb),
+		       COALESCE(host_fingerprint, ''), COALESCE(last_benchmark_json, '{}'::jsonb),
 		       created_at, updated_at
 		FROM nodes WHERE id = $1
 	`, id).Scan(
@@ -243,10 +253,14 @@ func (s *VPNService) GetNodeByID(ctx context.Context, id uuid.UUID) (*models.Nod
 		&n.LastSeenAt, &n.LastLatencyMs,
 		&n.CPUPercent, &n.RAMPercent, &n.DiskPercent, &n.ActiveConnections, &n.TotalTrafficBytes,
 		&n.ConsecutiveFailures, &n.ConsecutiveSuccesses, &n.FailoverCooldownUntil,
+		&n.AgentVersion, &n.XrayVersion, &capsRaw, &n.HostFingerprint, &n.LastBenchmark,
 		&n.CreatedAt, &n.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if len(capsRaw) > 0 {
+		_ = json.Unmarshal(capsRaw, &n.Capabilities)
 	}
 	return &n, nil
 }
@@ -262,6 +276,8 @@ func (s *VPNService) ListNodes(ctx context.Context, activeOnly bool) ([]models.N
 		       n.last_seen_at, n.last_latency_ms,
 		       n.cpu_percent, n.ram_percent, n.disk_percent, n.active_connections, n.total_traffic_bytes,
 		       COALESCE(n.consecutive_failures, 0), COALESCE(n.consecutive_successes, 0), n.failover_cooldown_until,
+		       COALESCE(n.agent_version, ''), COALESCE(n.xray_version, ''), COALESCE(n.capabilities_json, '{}'::jsonb),
+		       COALESCE(n.host_fingerprint, ''), COALESCE(n.last_benchmark_json, '{}'::jsonb),
 		       n.created_at, n.updated_at
 		FROM nodes n
 		LEFT JOIN nodes u ON n.upstream_node_id = u.id
@@ -280,6 +296,7 @@ func (s *VPNService) ListNodes(ctx context.Context, activeOnly bool) ([]models.N
 	var nodes []models.Node
 	for rows.Next() {
 		var n models.Node
+		var capsRaw []byte
 		if err := rows.Scan(
 			&n.ID, &n.Name, &n.Role, &n.Region, &n.PublicIP, &n.Domain, &n.ListenBindIP,
 			&n.AgentPort, &n.AgentToken, &n.BridgeSecret,
@@ -290,9 +307,13 @@ func (s *VPNService) ListNodes(ctx context.Context, activeOnly bool) ([]models.N
 			&n.LastSeenAt, &n.LastLatencyMs,
 			&n.CPUPercent, &n.RAMPercent, &n.DiskPercent, &n.ActiveConnections, &n.TotalTrafficBytes,
 			&n.ConsecutiveFailures, &n.ConsecutiveSuccesses, &n.FailoverCooldownUntil,
+			&n.AgentVersion, &n.XrayVersion, &capsRaw, &n.HostFingerprint, &n.LastBenchmark,
 			&n.CreatedAt, &n.UpdatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if len(capsRaw) > 0 {
+			_ = json.Unmarshal(capsRaw, &n.Capabilities)
 		}
 		nodes = append(nodes, n)
 	}
@@ -303,10 +324,11 @@ func (s *VPNService) ListRoutes(ctx context.Context, activeOnly bool) ([]models.
 	q := `
 		SELECT r.id, r.name, r.iran_node_id, ir.name, ir.public_ip,
 		       r.foreign_node_id, fg.name, fg.region, fg.status,
-		       r.listen_port, r.traffic_multiplier, r.is_active, r.priority,
+		       r.listen_port, r.link_id, r.traffic_multiplier, r.is_active, r.priority,
 		       r.last_latency_ms, r.last_checked_at,
 		       COALESCE(r.consecutive_failures, 0), COALESCE(r.consecutive_successes, 0),
-		       r.last_e2e_ok, r.last_e2e_checked_at, r.failover_cooldown_until,
+		       r.last_e2e_ok, r.last_e2e_checked_at, COALESCE(r.last_e2e_revision, 0), COALESCE(r.last_e2e_direction, ''),
+		       r.failover_cooldown_until,
 		       r.created_at, r.updated_at
 		FROM node_routes r
 		JOIN nodes ir ON r.iran_node_id = ir.id
@@ -315,7 +337,7 @@ func (s *VPNService) ListRoutes(ctx context.Context, activeOnly bool) ([]models.
 	if activeOnly {
 		q += ` WHERE r.is_active = TRUE AND ir.is_active = TRUE AND NOT ir.is_killed AND fg.is_active = TRUE AND NOT fg.is_killed`
 	}
-	q += ` ORDER BY r.priority ASC, r.created_at ASC`
+	q += ` ORDER BY r.priority ASC, r.listen_port ASC, r.id ASC`
 
 	rows, err := s.DB.Pool.Query(ctx, q)
 	if err != nil {
@@ -329,17 +351,18 @@ func (s *VPNService) ListRoutes(ctx context.Context, activeOnly bool) ([]models.
 		if err := rows.Scan(
 			&rt.ID, &rt.Name, &rt.IranNodeID, &rt.IranNodeName, &rt.IranPublicIP,
 			&rt.ForeignNodeID, &rt.ForeignNodeName, &rt.ForeignRegion, &rt.ForeignStatus,
-			&rt.ListenPort, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
+			&rt.ListenPort, &rt.LinkID, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
 			&rt.LastLatencyMs, &rt.LastCheckedAt,
 			&rt.ConsecutiveFailures, &rt.ConsecutiveSuccesses,
-			&rt.LastE2EOK, &rt.LastE2ECheckedAt, &rt.FailoverCooldownUntil,
+			&rt.LastE2EOK, &rt.LastE2ECheckedAt, &rt.LastE2ERevision, &rt.LastE2EDirection,
+			&rt.FailoverCooldownUntil,
 			&rt.CreatedAt, &rt.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		routes = append(routes, rt)
 	}
-	return routes, rows.Err()
+	return OrderNodeRoutes(routes), rows.Err()
 }
 
 func (s *VPNService) GetRouteByID(ctx context.Context, id uuid.UUID) (*models.NodeRoute, error) {
@@ -347,10 +370,11 @@ func (s *VPNService) GetRouteByID(ctx context.Context, id uuid.UUID) (*models.No
 	err := s.DB.Pool.QueryRow(ctx, `
 		SELECT r.id, r.name, r.iran_node_id, ir.name, ir.public_ip,
 		       r.foreign_node_id, fg.name, fg.region, fg.status,
-		       r.listen_port, r.traffic_multiplier, r.is_active, r.priority,
+		       r.listen_port, r.link_id, r.traffic_multiplier, r.is_active, r.priority,
 		       r.last_latency_ms, r.last_checked_at,
 		       COALESCE(r.consecutive_failures, 0), COALESCE(r.consecutive_successes, 0),
-		       r.last_e2e_ok, r.last_e2e_checked_at, r.failover_cooldown_until,
+		       r.last_e2e_ok, r.last_e2e_checked_at, COALESCE(r.last_e2e_revision, 0), COALESCE(r.last_e2e_direction, ''),
+		       r.failover_cooldown_until,
 		       r.created_at, r.updated_at
 		FROM node_routes r
 		JOIN nodes ir ON r.iran_node_id = ir.id
@@ -359,10 +383,11 @@ func (s *VPNService) GetRouteByID(ctx context.Context, id uuid.UUID) (*models.No
 	`, id).Scan(
 		&rt.ID, &rt.Name, &rt.IranNodeID, &rt.IranNodeName, &rt.IranPublicIP,
 		&rt.ForeignNodeID, &rt.ForeignNodeName, &rt.ForeignRegion, &rt.ForeignStatus,
-		&rt.ListenPort, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
+		&rt.ListenPort, &rt.LinkID, &rt.TrafficMultiplier, &rt.IsActive, &rt.Priority,
 		&rt.LastLatencyMs, &rt.LastCheckedAt,
 		&rt.ConsecutiveFailures, &rt.ConsecutiveSuccesses,
-		&rt.LastE2EOK, &rt.LastE2ECheckedAt, &rt.FailoverCooldownUntil,
+		&rt.LastE2EOK, &rt.LastE2ECheckedAt, &rt.LastE2ERevision, &rt.LastE2EDirection,
+		&rt.FailoverCooldownUntil,
 		&rt.CreatedAt, &rt.UpdatedAt,
 	)
 	if err != nil {
@@ -371,8 +396,9 @@ func (s *VPNService) GetRouteByID(ctx context.Context, id uuid.UUID) (*models.No
 	return &rt, nil
 }
 
-// ProbeIranRoutes measures bridge reachability from an Iran Edge node to each of its active Foreign Exit targets,
-// tracking consecutive failures/successes and failover cooldowns (P1-10).
+// ProbeIranRoutes measures bridge reachability for direct (unlinked) routes ONLY.
+// Linked routes (including reverse-only & automatic links) are NEVER marked down just because TCP 2087
+// is firewalled on the exit, nor marked healthy merely because a local loopback port accepts.
 func (s *VPNService) ProbeIranRoutes(ctx context.Context, iranNode *models.Node) {
 	if iranNode.Role != "iran_edge" || iranNode.IsKilled || iranNode.Status == "offline" {
 		return
@@ -390,6 +416,10 @@ func (s *VPNService) ProbeIranRoutes(ctx context.Context, iranNode *models.Node)
 	var targets []string
 	for _, rt := range routes {
 		if rt.IranNodeID != iranNode.ID {
+			continue
+		}
+		// Skip TCP 2087 probing for pooled/reverse/automatic/kernel tunnel routes!
+		if rt.LinkID != nil {
 			continue
 		}
 		fg, err := s.GetNodeByID(ctx, rt.ForeignNodeID)
@@ -413,45 +443,65 @@ func (s *VPNService) ProbeIranRoutes(ctx context.Context, iranNode *models.Node)
 	}
 	for _, item := range list {
 		if pr, ok := res.Results[item.addr]; ok {
-			s.RecordRouteProbeResult(ctx, item.route.ID, pr.OK, pr.LatencyMs, false)
+			s.RecordRouteProbeResultWithEvidence(ctx, item.route.ID, pr.OK, pr.LatencyMs, false, 0, "")
 		}
 	}
 }
 
 // RecordRouteProbeResult updates consecutive failure/success counters and applies hysteresis cooldowns (P1-10).
 func (s *VPNService) RecordRouteProbeResult(ctx context.Context, routeID uuid.UUID, ok bool, latencyMs int, isE2E bool) {
-	if !ok {
-		latencyMs = 0
-		_, _ = s.DB.Pool.Exec(ctx, `
-			UPDATE node_routes
-			SET last_latency_ms = 0,
-			    last_checked_at = NOW(),
-			    consecutive_failures = consecutive_failures + 1,
-			    consecutive_successes = 0,
-			    last_e2e_ok = CASE WHEN $2 THEN FALSE ELSE last_e2e_ok END,
-			    last_e2e_checked_at = CASE WHEN $2 THEN NOW() ELSE last_e2e_checked_at END,
-			    failover_cooldown_until = CASE
-			        WHEN consecutive_failures + 1 >= 2 THEN NOW() + interval '5 minutes'
-			        ELSE failover_cooldown_until
-			    END
-			WHERE id = $1
-		`, routeID, isE2E)
-		return
+	s.RecordRouteProbeResultWithEvidence(ctx, routeID, ok, latencyMs, isE2E, 0, "")
+}
+
+// TCP reachability must never erase a failing end-to-end verdict.
+// Match the current link in the update itself so delayed reports cannot
+// overwrite a newer revision or a different automatic direction.
+func (s *VPNService) RecordRouteProbeResultWithEvidence(ctx context.Context, routeID uuid.UUID, ok bool, latencyMs int, isE2E bool, linkRevision int64, direction string) error {
+	return s.recordRouteProbe(ctx, routeID, ok, latencyMs, isE2E, linkRevision, direction, "")
+}
+
+var ErrStaleProbe = errors.New("route, exit IP, revision or direction does not match the current path")
+
+func (s *VPNService) RecordSyntheticProbe(ctx context.Context, routeID uuid.UUID, ok bool, latencyMs int, linkRevision int64, direction, observedExit string) error {
+	if ok && observedExit == "" {
+		return ErrStaleProbe
 	}
-	_, _ = s.DB.Pool.Exec(ctx, `
-		UPDATE node_routes
-		SET last_latency_ms = $2,
-		    last_checked_at = NOW(),
-		    consecutive_failures = 0,
-		    consecutive_successes = consecutive_successes + 1,
-		    last_e2e_ok = CASE WHEN $3 THEN TRUE ELSE last_e2e_ok END,
-		    last_e2e_checked_at = CASE WHEN $3 THEN NOW() ELSE last_e2e_checked_at END,
-		    failover_cooldown_until = CASE
-		        WHEN consecutive_successes + 1 >= 2 THEN NULL
-		        ELSE failover_cooldown_until
-		    END
-		WHERE id = $1
-	`, routeID, latencyMs, isE2E)
+	return s.recordRouteProbe(ctx, routeID, ok, latencyMs, true, linkRevision, direction, observedExit)
+}
+
+func (s *VPNService) recordRouteProbe(ctx context.Context, routeID uuid.UUID, ok bool, latencyMs int, isE2E bool, linkRevision int64, direction, observedExit string) error {
+	tag, err := s.DB.Pool.Exec(ctx, `
+		UPDATE node_routes r SET
+		last_latency_ms=CASE WHEN $2 THEN $3 ELSE 0 END,
+		last_checked_at=NOW(),
+		consecutive_failures=CASE WHEN NOT $2 THEN consecutive_failures+1
+		WHEN $4 OR COALESCE(last_e2e_ok,TRUE) THEN 0 ELSE consecutive_failures END,
+		consecutive_successes=CASE WHEN $2 AND ($4 OR COALESCE(last_e2e_ok,TRUE)) THEN consecutive_successes+1 ELSE 0 END,
+		last_e2e_ok=CASE WHEN $4 THEN $2 ELSE last_e2e_ok END,
+		last_e2e_checked_at=CASE WHEN $4 THEN NOW() ELSE last_e2e_checked_at END,
+		last_e2e_revision=CASE WHEN $4 THEN $5 ELSE last_e2e_revision END,
+		last_e2e_direction=CASE WHEN $4 THEN $6 ELSE last_e2e_direction END,
+		failover_cooldown_until=CASE
+		WHEN NOT $2 AND consecutive_failures+1>=2 THEN NOW()+interval '5 minutes'
+		WHEN $2 AND ($4 OR COALESCE(last_e2e_ok,TRUE)) AND consecutive_successes+1>=2 THEN NULL
+		ELSE failover_cooldown_until END
+		WHERE r.id=$1 AND (NOT $4 OR (
+		(NOT $2 OR $7='' OR EXISTS (SELECT 1 FROM nodes n WHERE n.id=r.foreign_node_id AND n.public_ip=$7))
+		AND ((r.link_id IS NULL AND $5=0 AND $6 IN ('','direct'))
+		OR EXISTS (SELECT 1 FROM tunnel_links l WHERE l.id=r.link_id
+		AND l.revision=$5 AND l.state='active' AND l.enabled AND l.budget_stopped_at IS NULL
+		AND l.edge_node_id=r.iran_node_id AND l.exit_node_id=r.foreign_node_id
+		AND $6 IN ('forward','reverse')
+		AND $6=CASE WHEN l.mode='automatic' THEN l.observed_active_direction ELSE l.mode END))
+		))
+		`, routeID, ok, latencyMs, isE2E, linkRevision, direction, observedExit)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrStaleProbe
+	}
+	return nil
 }
 
 // SyncNodeConfig builds a fail-closed, per-inbound-filtered Xray config using EvaluateEntitlement
@@ -491,20 +541,40 @@ func (s *VPNService) SyncNodeConfig(ctx context.Context, nodeID uuid.UUID) error
 		upstream = up
 	}
 
+	linkByID := map[uuid.UUID]*models.TunnelLink{}
+	for i := range snap.TunnelLinks {
+		lk := &snap.TunnelLinks[i]
+		linkByID[lk.ID] = lk
+	}
+
 	var routeTargets []xray.RouteTarget
 	if node.Role == "iran_edge" {
-		for _, rt := range snap.Routes {
-			if !rt.IsActive || rt.IranNodeID != node.ID {
-				continue
-			}
+		ordered, tagMap := RouteInboundTags(snap.Routes, node.ID, nodeByID)
+		for _, rt := range ordered {
 			fg := nodeByID[rt.ForeignNodeID]
 			if fg == nil || !fg.IsActive || fg.IsKilled {
 				continue
 			}
-			routeTargets = append(routeTargets, xray.RouteTarget{
-				Route:   rt,
-				Foreign: fg,
-			})
+			target := xray.RouteTarget{
+				Route:      rt,
+				Foreign:    fg,
+				InboundTag: tagMap[rt.ID],
+			}
+			if rt.LinkID != nil {
+				if lk, ok := linkByID[*rt.LinkID]; ok {
+					target.Link = lk
+					if lk.Mode == models.TunnelModeKernel {
+						var opts models.TunnelConfigOptions
+						_ = json.Unmarshal(lk.ConfigOptions, &opts)
+						target.TunnelDialAddr = opts.KernelSubnetCIDR
+						target.TunnelDialPort = xray.BackbonePort
+					} else {
+						target.TunnelDialAddr = "127.0.0.1"
+						target.TunnelDialPort = lk.LoopbackPort
+					}
+				}
+			}
+			routeTargets = append(routeTargets, target)
 		}
 	}
 
@@ -736,8 +806,16 @@ func (s *VPNService) BroadcastRemoveUser(ctx context.Context, subID uuid.UUID) {
 func (s *VPNService) CheckNodeHealth(ctx context.Context, node *models.Node) error {
 	upstreamProbe := ""
 	if node.Role == "iran_edge" && node.UpstreamNodeID != nil {
-		if up, err := s.GetNodeByID(ctx, *node.UpstreamNodeID); err == nil {
-			upstreamProbe = fmt.Sprintf("%s:%d", up.PublicIP, xray.BackbonePort)
+		// Only probe legacy TCP 2087 if edge is not exclusively using linked tunnel routes.
+		var linkedCount, directCount int
+		_ = s.DB.Pool.QueryRow(ctx, `
+			SELECT COUNT(*) FILTER (WHERE link_id IS NOT NULL), COUNT(*) FILTER (WHERE link_id IS NULL)
+			FROM node_routes WHERE iran_node_id = $1 AND is_active = TRUE
+		`, node.ID).Scan(&linkedCount, &directCount)
+		if linkedCount == 0 || directCount > 0 {
+			if up, err := s.GetNodeByID(ctx, *node.UpstreamNodeID); err == nil {
+				upstreamProbe = fmt.Sprintf("%s:%d", up.PublicIP, xray.BackbonePort)
+			}
 		}
 	}
 
@@ -804,6 +882,25 @@ func (s *VPNService) CheckNodeHealth(ctx context.Context, node *models.Node) err
 	`, newStatus, now, latencyMs, cpuPct, ramPct, diskPct, activeConns, node.ID)
 	if dbErr != nil {
 		slog.Error("Failed updating node health", "node", node.Name, "error", dbErr)
+	}
+	if err == nil && res != nil {
+		capsBytes, _ := json.Marshal(res.Capabilities)
+		_, _ = s.DB.Pool.Exec(ctx, `
+			UPDATE nodes
+			SET agent_version = CASE WHEN $1 <> '' THEN $1 ELSE agent_version END,
+			    xray_version = CASE WHEN $2 <> '' THEN $2 ELSE xray_version END,
+			    capabilities_json = CASE WHEN $3::text <> '{}' THEN $3::jsonb ELSE capabilities_json END,
+			    host_fingerprint = CASE WHEN $4 <> '' THEN $4 ELSE host_fingerprint END
+			WHERE id = $5
+		`, res.AgentVersion, res.XrayVersion, string(capsBytes), res.Capabilities.HostFingerprint, node.ID)
+		if res.Capabilities.TunnelEngine && !node.IsKilled && !res.Killed {
+			if inventoryErr := s.checkTunnelInventory(ctx, node.ID, start, res.Tunnels); inventoryErr != nil {
+				slog.Warn("Tunnel inventory check failed", "node", node.ID, "error", inventoryErr)
+			}
+		}
+		if len(res.Tunnels) > 0 {
+			s.IngestAgentTunnelStatuses(ctx, node, res.Tunnels)
+		}
 	}
 
 	_, _ = s.DB.Pool.Exec(ctx, `

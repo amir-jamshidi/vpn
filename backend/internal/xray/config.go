@@ -18,11 +18,11 @@ import (
 )
 
 const (
-	BackbonePort       = 2087
-	BridgeCertFile     = "/etc/atlasvpn/certs/bridge/bridge.crt"
-	BridgeKeyFile      = "/etc/atlasvpn/certs/bridge/bridge.key"
-	CACertFile         = "/etc/atlasvpn/certs/ca/ca.crt"
-	DefaultListenIP    = "0.0.0.0"
+	BackbonePort    = 2087
+	BridgeCertFile  = "/etc/atlasvpn/certs/bridge/bridge.crt"
+	BridgeKeyFile   = "/etc/atlasvpn/certs/bridge/bridge.key"
+	CACertFile      = "/etc/atlasvpn/certs/ca/ca.crt"
+	DefaultListenIP = "0.0.0.0"
 )
 
 // ReservedSystemPorts cannot be used for VLESS client listeners to avoid collisions (P0-02/03).
@@ -131,10 +131,24 @@ type XrayClient struct {
 	Flow  string `json:"flow,omitempty"`
 }
 
-// RouteTarget pairs an active multi-route entry on an Iran Edge node with its target Foreign Exit node.
+// RouteTarget pairs an active multi-route entry on an Iran Edge node with its target Foreign Exit node
+// and optional pooled/kernel tunnel link dial target.
 type RouteTarget struct {
-	Route   models.NodeRoute
-	Foreign *models.Node
+	Route          models.NodeRoute
+	Foreign        *models.Node
+	InboundTag     string             // Optional explicit canonical tag (defaults to vless-in / vless-in-<port>)
+	Link           *models.TunnelLink // Non-nil when Route.LinkID is set and resolved
+	TunnelDialAddr string             // Explicit validated dial host (e.g. 127.0.0.1 for pooled, tunnel IP for kernel)
+	TunnelDialPort int                // Explicit validated dial port (e.g. link.LoopbackPort or 2087 for kernel)
+}
+
+// ForeignOutboundTag returns the canonical Xray outbound tag for a route target.
+// Direct bridges use "exit-<exitID>" (preserving compatibility); pooled/linked routes key by exit AND link.
+func ForeignOutboundTag(exitID string, linkID string) string {
+	if linkID == "" {
+		return "exit-" + exitID
+	}
+	return "exit-" + exitID + "-link-" + linkID
 }
 
 // BuildOptions allows callers to pass per-inbound authorized subscription lists (P0-04).
@@ -201,7 +215,7 @@ func buildVlessRealityInbound(tag, listenIP string, port int, clients []XrayClie
 	}
 }
 
-func buildForeignOutbound(tag string, upstream *models.Node) (map[string]any, error) {
+func buildForeignOutbound(tag string, upstream *models.Node, dialHost string, dialPort int) (map[string]any, error) {
 	if upstream == nil {
 		return nil, errors.New("upstream foreign exit node is nil")
 	}
@@ -217,12 +231,23 @@ func buildForeignOutbound(tag string, upstream *models.Node) (map[string]any, er
 		return nil, fmt.Errorf("upstream node %s is missing a dedicated bridge secret", upstream.Name)
 	}
 
-	upAddr := upstream.PublicIP
-	if upstream.Domain != "" {
-		upAddr = upstream.Domain
+	upAddr := strings.TrimSpace(dialHost)
+	if upAddr == "" {
+		upAddr = upstream.PublicIP
+		if upstream.Domain != "" {
+			upAddr = upstream.Domain
+		}
+	}
+	upPort := dialPort
+	if upPort == 0 {
+		upPort = BackbonePort
+	}
+	if upPort < 1 || upPort > 65535 {
+		return nil, fmt.Errorf("invalid foreign outbound dial port %d", upPort)
 	}
 
-	// Direct Trojan/TCP + CA-verified TLS 1.3 (strict minimum version + IP SAN verification).
+	// Trojan/TCP + CA-verified TLS 1.3 (strict minimum version + real exit IP SAN verification,
+	// preserved even when dialing a local loopback tunnel port or kernel tunnel IP).
 	return map[string]any{
 		"tag":      tag,
 		"protocol": "trojan",
@@ -230,7 +255,7 @@ func buildForeignOutbound(tag string, upstream *models.Node) (map[string]any, er
 			"servers": []map[string]any{
 				{
 					"address":  upAddr,
-					"port":     BackbonePort,
+					"port":     upPort,
 					"password": DeriveBackbonePassword(bridgeSecret),
 				},
 			},
@@ -424,9 +449,12 @@ func BuildNodeConfigWithOptions(node *models.Node, upstream *models.Node, active
 		if useMultiRoutes {
 			addedOutbounds := map[string]bool{}
 			for i, rt := range usableRoutes {
-				tag := "vless-in"
-				if i > 0 {
-					tag = fmt.Sprintf("vless-in-%d", rt.Route.ListenPort)
+				tag := rt.InboundTag
+				if tag == "" {
+					tag = "vless-in"
+					if i > 0 {
+						tag = fmt.Sprintf("vless-in-%d", rt.Route.ListenPort)
+					}
 				}
 				var clients []XrayClient
 				if opts.PerInboundClients != nil {
@@ -436,9 +464,68 @@ func BuildNodeConfigWithOptions(node *models.Node, upstream *models.Node, active
 				}
 				inbounds = append(inbounds, buildVlessRealityInbound(tag, listenIP, rt.Route.ListenPort, clients, rc))
 
-				outTag := "exit-" + rt.Foreign.ID.String()
+				// If route is linked to a tunnel link, enforce fail-closed: missing or unusable link
+				// MUST route to "blocked" and NEVER fall through to the legacy direct upstream!
+				if rt.Route.LinkID != nil {
+					if !rt.Link.ServesRoute(rt.Route) || rt.Link.EdgeNodeID != node.ID || rt.Link.ExitNodeID != rt.Foreign.ID {
+						routingRules = append(routingRules, map[string]any{
+							"type":        "field",
+							"inboundTag":  []string{tag},
+							"outboundTag": "blocked",
+						})
+						continue
+					}
+					dialHost := strings.TrimSpace(rt.TunnelDialAddr)
+					dialPort := rt.TunnelDialPort
+					if rt.Link.Mode == models.TunnelModeKernel {
+						if dialHost == "" {
+							routingRules = append(routingRules, map[string]any{
+								"type":        "field",
+								"inboundTag":  []string{tag},
+								"outboundTag": "blocked",
+							})
+							continue
+						}
+						if dialPort == 0 {
+							dialPort = BackbonePort
+						}
+					} else {
+						if dialHost == "" {
+							dialHost = "127.0.0.1"
+						}
+						if dialPort == 0 {
+							dialPort = rt.Link.LoopbackPort
+						}
+					}
+					if dialPort < 1024 || dialPort > 65535 {
+						routingRules = append(routingRules, map[string]any{
+							"type":        "field",
+							"inboundTag":  []string{tag},
+							"outboundTag": "blocked",
+						})
+						continue
+					}
+
+					outTag := ForeignOutboundTag(rt.Foreign.ID.String(), rt.Link.ID.String())
+					if !addedOutbounds[outTag] {
+						ob, err := buildForeignOutbound(outTag, rt.Foreign, dialHost, dialPort)
+						if err != nil {
+							return nil, err
+						}
+						outbounds = append(outbounds, ob)
+						addedOutbounds[outTag] = true
+					}
+					routingRules = append(routingRules, map[string]any{
+						"type":        "field",
+						"inboundTag":  []string{tag},
+						"outboundTag": outTag,
+					})
+					continue
+				}
+
+				outTag := ForeignOutboundTag(rt.Foreign.ID.String(), "")
 				if !addedOutbounds[outTag] {
-					ob, err := buildForeignOutbound(outTag, rt.Foreign)
+					ob, err := buildForeignOutbound(outTag, rt.Foreign, "", 0)
 					if err != nil {
 						return nil, err
 					}
@@ -460,7 +547,7 @@ func BuildNodeConfigWithOptions(node *models.Node, upstream *models.Node, active
 			}
 			inbounds = append(inbounds, buildVlessRealityInbound("vless-in", listenIP, node.XrayPort, clients, rc))
 
-			ob, err := buildForeignOutbound("foreign-exit", upstream)
+			ob, err := buildForeignOutbound("foreign-exit", upstream, "", 0)
 			if err != nil {
 				return nil, err
 			}
@@ -486,34 +573,42 @@ func BuildNodeConfigWithOptions(node *models.Node, upstream *models.Node, active
 		}
 
 		// Dedicated Trojan/TLS 1.3 backbone inbound using separated bridge cert/key (P0-03).
-		inbounds = append(inbounds, map[string]any{
-			"tag":      "backbone-in",
-			"listen":   listenIP,
-			"port":     BackbonePort,
-			"protocol": "trojan",
-			"settings": map[string]any{
-				"clients": []map[string]any{
-					{"password": DeriveBackbonePassword(bridgeSecret)},
-				},
-			},
-			"streamSettings": map[string]any{
-				"network":  "tcp",
-				"security": "tls",
-				"tlsSettings": map[string]any{
-					"minVersion": "1.3",
-					"certificates": []map[string]any{
-						{
-							"certificateFile": BridgeCertFile,
-							"keyFile":         BridgeKeyFile,
-						},
+		buildBackboneInbound := func(ibTag, bindAddr string) map[string]any {
+			return map[string]any{
+				"tag":      ibTag,
+				"listen":   bindAddr,
+				"port":     BackbonePort,
+				"protocol": "trojan",
+				"settings": map[string]any{
+					"clients": []map[string]any{
+						{"password": DeriveBackbonePassword(bridgeSecret)},
 					},
 				},
-				"sockopt": map[string]any{
-					"tcpNoDelay":       true,
-					"tcpKeepAliveIdle": 60,
+				"streamSettings": map[string]any{
+					"network":  "tcp",
+					"security": "tls",
+					"tlsSettings": map[string]any{
+						"minVersion": "1.3",
+						"certificates": []map[string]any{
+							{
+								"certificateFile": BridgeCertFile,
+								"keyFile":         BridgeKeyFile,
+							},
+						},
+					},
+					"sockopt": map[string]any{
+						"tcpNoDelay":       true,
+						"tcpKeepAliveIdle": 60,
+					},
 				},
-			},
-		})
+			}
+		}
+		inbounds = append(inbounds, buildBackboneInbound("backbone-in", listenIP))
+		// If ListenBindIP is a specific non-wildcard non-loopback IP, also bind 127.0.0.1:2087
+		// so the local exit tunnel agent can always forward verified streams to Xray locally.
+		if listenIP != "0.0.0.0" && listenIP != "::" && listenIP != "127.0.0.1" && listenIP != "::1" {
+			inbounds = append(inbounds, buildBackboneInbound("backbone-local-in", "127.0.0.1"))
+		}
 
 		// P0-04: Foreign exits are bridge-only by default! Only attach a direct VLESS listener if explicitly enabled.
 		if node.AllowDirectExit {

@@ -52,7 +52,7 @@ jobs:
           REQUIRE_DB_TESTS: "true"
         run: |
           set -o pipefail
-          go test -p 1 -count=1 -v ./internal/telegram ./internal/handlers | tee test-db.log
+          go test -p 1 -count=1 -v ./internal/telegram ./internal/handlers ./internal/services ./internal/worker | tee test-db.log
           if grep -E "^\s*--- SKIP:" test-db.log; then
             echo "ERROR: Required database integration tests were skipped!"
             exit 1
@@ -64,12 +64,13 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/atlasvpn-server ./cmd/server
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/atlasvpn-telegram ./cmd/telegram
 
-      - name: Agent go vet, unit tests, and Linux build
+      - name: Agent go vet, race unit tests, and Linux binaries
         working-directory: agent
         run: |
           go vet ./...
-          go test -count=1 -v ./...
+          go test -race -count=1 -v ./...
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/atlasvpn-agent ./cmd/agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/atlasvpn-kernel-helper ./cmd/kernel-helper
 
   web:
     name: Web Frontend Build

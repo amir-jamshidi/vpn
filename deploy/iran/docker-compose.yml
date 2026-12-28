@@ -12,9 +12,14 @@ services:
       TLS_CA_FILE: /etc/atlasvpn/certs/ca/ca.crt
       TLS_CERT_FILE: /etc/atlasvpn/certs/node/node.crt
       TLS_KEY_FILE: /etc/atlasvpn/certs/node/node.key
+      ENABLE_TUNNEL_ENGINE: ${ENABLE_TUNNEL_ENGINE:-false}
+      LINK_CA_FILE: ${LINK_CA_FILE:-}
+      LINK_CERT_FILE: ${LINK_CERT_FILE:-}
+      LINK_KEY_FILE: ${LINK_KEY_FILE:-}
     volumes:
       - ./certs/ca:/etc/atlasvpn/certs/ca:ro
       - ./certs/edge-node:/etc/atlasvpn/certs/node:ro
+      - ./certs/link:/etc/atlasvpn/certs/link:ro
       - xray_iran_data:/etc/xray
 
   # Public HTTPS reverse proxy ONLY for Subscription links, User Portal, ACME HTTP-01, and local Persian help/status.

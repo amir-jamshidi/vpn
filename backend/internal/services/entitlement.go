@@ -36,6 +36,53 @@ type EntitlementSnapshot struct {
 	AutoFailover     bool
 	Nodes            []models.Node
 	Routes           []models.NodeRoute
+	TunnelLinks      []models.TunnelLink
+}
+
+// OrderNodeRoutes sorts routes deterministically (priority ASC, listen_port ASC, id ASC)
+// so entitlements, Xray rendering, incremental updates, and probes always compute the
+// exact same route order and inbound tags (including vless-in for index 0).
+func OrderNodeRoutes(routes []models.NodeRoute) []models.NodeRoute {
+	out := make([]models.NodeRoute, len(routes))
+	copy(out, routes)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		if out[i].ListenPort != out[j].ListenPort {
+			return out[i].ListenPort < out[j].ListenPort
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	return out
+}
+
+// RouteInboundTags returns the canonical ordered active routes and inbound tag map for an edge node.
+func RouteInboundTags(routes []models.NodeRoute, edgeNodeID uuid.UUID, nodeByID map[uuid.UUID]*models.Node) ([]models.NodeRoute, map[uuid.UUID]string) {
+	var filtered []models.NodeRoute
+	for _, rt := range routes {
+		if !rt.IsActive || rt.IranNodeID != edgeNodeID {
+			continue
+		}
+		ir := nodeByID[rt.IranNodeID]
+		fg := nodeByID[rt.ForeignNodeID]
+		if ir == nil || fg == nil {
+			continue
+		}
+		if ir.Role != "iran_edge" || fg.Role != "foreign_exit" {
+			continue
+		}
+		if !ir.IsActive || ir.IsKilled || !fg.IsActive || fg.IsKilled {
+			continue
+		}
+		filtered = append(filtered, rt)
+	}
+	ordered := OrderNodeRoutes(filtered)
+	tags := make(map[uuid.UUID]string, len(ordered))
+	for i, rt := range ordered {
+		tags[rt.ID] = InboundTagForRoute(i, rt.ListenPort)
+	}
+	return ordered, tags
 }
 
 // EntitlementDecision is the authoritative access decision for one subscription.
@@ -196,34 +243,26 @@ func EvaluateEntitlement(snap EntitlementSnapshot, sub models.Subscription, rest
 		}
 	}
 
-	// Group active routes per Iran edge node in deterministic priority order.
-	routesByIran := map[uuid.UUID][]models.NodeRoute{}
-	for _, rt := range snap.Routes {
-		if !rt.IsActive {
-			continue
-		}
-		ir := nodeByID[rt.IranNodeID]
-		fg := nodeByID[rt.ForeignNodeID]
-		if ir == nil || fg == nil {
-			continue
-		}
-		if ir.Role != "iran_edge" || fg.Role != "foreign_exit" {
-			continue
-		}
-		if !ir.IsActive || ir.IsKilled || !fg.IsActive || fg.IsKilled {
-			continue
-		}
-		routesByIran[rt.IranNodeID] = append(routesByIran[rt.IranNodeID], rt)
+	// Build link index for linked-route fail-closed and automatic-redundancy checks.
+	linkByID := make(map[uuid.UUID]*models.TunnelLink, len(snap.TunnelLinks))
+	for i := range snap.TunnelLinks {
+		lk := &snap.TunnelLinks[i]
+		linkByID[lk.ID] = lk
 	}
-	for iranID := range routesByIran {
-		rts := routesByIran[iranID]
-		sort.SliceStable(rts, func(i, j int) bool {
-			if rts[i].Priority != rts[j].Priority {
-				return rts[i].Priority < rts[j].Priority
-			}
-			return rts[i].ListenPort < rts[j].ListenPort
-		})
-		routesByIran[iranID] = rts
+
+	// Group active routes per Iran edge node using the single canonical RouteInboundTags ordering.
+	routesByIran := map[uuid.UUID][]models.NodeRoute{}
+	tagsByIran := map[uuid.UUID]map[uuid.UUID]string{}
+	for i := range snap.Nodes {
+		n := &snap.Nodes[i]
+		if n.Role != "iran_edge" {
+			continue
+		}
+		ordered, tagMap := RouteInboundTags(snap.Routes, n.ID, nodeByID)
+		if len(ordered) > 0 {
+			routesByIran[n.ID] = ordered
+			tagsByIran[n.ID] = tagMap
+		}
 	}
 
 	isRouteHealthy := func(rt *models.NodeRoute, fg *models.Node) bool {
@@ -234,6 +273,15 @@ func EvaluateEntitlement(snap EntitlementSnapshot, sub models.Subscription, rest
 			return false
 		}
 		if rt != nil {
+			// If route references a tunnel link, enforce fail-closed link availability.
+			if rt.LinkID != nil {
+				lk := linkByID[*rt.LinkID]
+				// Automatic mode: degraded_redundancy (one working direction, standby down)
+				// MUST NOT suppress a working route in subscription feeds.
+				if lk.LastHealth.RedundancyState == "down" {
+					return false
+				}
+			}
 			if rt.FailoverCooldownUntil != nil && rt.FailoverCooldownUntil.After(now) {
 				return false
 			}
@@ -259,6 +307,9 @@ func EvaluateEntitlement(snap EntitlementSnapshot, sub models.Subscription, rest
 		if len(edgeRoutes) > 0 {
 			for idx := range edgeRoutes {
 				rt := edgeRoutes[idx]
+				if rt.LinkID != nil && !linkByID[*rt.LinkID].ServesRoute(rt) {
+					continue
+				}
 				fg := nodeByID[rt.ForeignNodeID]
 				if fg == nil || !fg.IsActive || fg.IsKilled {
 					continue
@@ -266,7 +317,10 @@ func EvaluateEntitlement(snap EntitlementSnapshot, sub models.Subscription, rest
 				if restricted && !allowedSet[edge.ID] && !allowedSet[fg.ID] {
 					continue
 				}
-				tag := InboundTagForRoute(idx, rt.ListenPort)
+				tag := tagsByIran[edge.ID][rt.ID]
+				if tag == "" {
+					tag = InboundTagForRoute(idx, rt.ListenPort)
+				}
 				rtCopy := rt
 				allCandidates = append(allCandidates, AuthorizedRoute{
 					ListenerID:  ListenerID(edge.ID, tag),

@@ -55,12 +55,15 @@ done
 echo "[3/4] Restoring database and pausing outbound queues before any service start..."
 docker exec -i "$CONTAINER_NAME" pg_restore -U atlasvpn -d atlasvpn_drill --clean --if-exists --no-owner < "$TMP_DUMP"
 
-# Pause bot runtime and inspect pending queues so old messages/grants cannot replay unintentionally
+# Pause bot runtime, invalidate unspent enrollment grants, and prevent blind replay of saved tunnel jobs
 docker exec "$CONTAINER_NAME" psql -U atlasvpn -d atlasvpn_drill -c "
   UPDATE bot_runtime SET enabled = FALSE, bot_mode = 'disabled', sales_enabled = FALSE;
+  UPDATE fleet_enrollment_grants SET revoked_at = COALESCE(revoked_at, NOW()) WHERE used_at IS NULL;
+  UPDATE tunnel_jobs SET state = 'failed', last_error = 'paused during restore reconciliation'
+   WHERE state IN ('planned', 'prepared', 'verifying', 'draining');
 " >/dev/null
 
-echo "[4/4] Reconciliation checks (balances, orders, ledger, revocations, sync queue):"
+echo "[4/4] Reconciliation checks (balances, orders, ledger, revocations, sync/tunnel/layout/budget state):"
 docker exec "$CONTAINER_NAME" psql -U atlasvpn -d atlasvpn_drill -c "
   SELECT 'users' AS metric, count(*)::text AS value FROM users
   UNION ALL SELECT 'wallet_liability_irt', COALESCE(sum(wallet_balance),0)::text FROM users
@@ -69,6 +72,10 @@ docker exec "$CONTAINER_NAME" psql -U atlasvpn -d atlasvpn_drill -c "
   UNION ALL SELECT 'ledger_entries', count(*)::text FROM financial_ledger
   UNION ALL SELECT 'unacked_tombstones', count(*)::text FROM subscription_tombstones WHERE acked_at IS NULL
   UNION ALL SELECT 'pending_sync_jobs', count(*)::text FROM node_sync_jobs WHERE status IN ('pending','leased')
+  UNION ALL SELECT 'tunnel_links', count(*)::text FROM tunnel_links
+  UNION ALL SELECT 'paused_tunnel_jobs', count(*)::text FROM tunnel_jobs WHERE state='failed'
+  UNION ALL SELECT 'topology_layout_version', COALESCE(max(version),0)::text FROM topology_layouts
+  UNION ALL SELECT 'revoked_enrollment_grants', count(*)::text FROM fleet_enrollment_grants WHERE revoked_at IS NOT NULL
   UNION ALL SELECT 'queued_bot_messages', count(*)::text FROM bot_messages WHERE NOT failed;
 "
 

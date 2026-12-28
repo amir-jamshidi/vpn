@@ -62,6 +62,16 @@ type Manager struct {
 	state              PersistedState
 	skipAPIReadyCheck  bool // Used only in unit tests with mock scripts
 	skipValidateBinary bool // Used only in unit tests
+	onKill             func(bool)
+	onLeaseExpired     func()
+}
+
+// SetLifecycleHooks couples tunnel listeners/pools to kill switch and offline lease expiry events.
+func (m *Manager) SetLifecycleHooks(onKill func(bool), onLeaseExpired func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onKill = onKill
+	m.onLeaseExpired = onLeaseExpired
 }
 
 func NewManager(xrayBin, configPath, apiAddr string) *Manager {
@@ -167,16 +177,22 @@ func (m *Manager) StartIfConfigExists() {
 	}
 }
 
-// EnforceOfflineLease stops Xray if the node has been disconnected beyond its bounded offline lease (P0-05).
+// EnforceOfflineLease stops Xray and coupled tunnel pools if the node has been disconnected
+// beyond its bounded offline lease (even when Xray is already stopped) (P0-05 / Midos Phase 2).
 func (m *Manager) EnforceOfflineLease(now time.Time) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.running && !m.state.OfflineLeaseUntil.IsZero() && now.UTC().After(m.state.OfflineLeaseUntil) {
+	expired := !m.state.OfflineLeaseUntil.IsZero() && now.UTC().After(m.state.OfflineLeaseUntil)
+	cb := m.onLeaseExpired
+	wasRunning := m.running
+	if expired && m.running {
 		slog.Warn("Offline lease expired while disconnected; stopping Xray to prevent stale access")
 		m.stopLocked()
-		return true
 	}
-	return false
+	m.mu.Unlock()
+	if expired && cb != nil {
+		cb()
+	}
+	return expired && wasRunning
 }
 
 // RenewOfflineLease extends the bounded offline lease when an authenticated Control Plane check succeeds.
@@ -336,27 +352,38 @@ func (m *Manager) stopLocked() {
 
 func (m *Manager) SetKillSwitch(kill bool) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.state.Killed = kill
+	cb := m.onKill
 	if kill {
 		m.allowRollback = false
 		_ = os.Remove(m.backupPath)
 		if err := m.saveStateLocked(); err != nil {
+			m.mu.Unlock()
 			return fmt.Errorf("persist kill switch state: %w", err)
 		}
-		slog.Warn("EMERGENCY KILL SWITCH ACTIVATED (persisted) - Stopping xray-core immediately")
+		slog.Warn("EMERGENCY KILL SWITCH ACTIVATED (persisted) - Stopping xray-core and tunnels immediately")
 		m.stopLocked()
+		m.mu.Unlock()
+		if cb != nil {
+			cb(true)
+		}
 		return nil
 	}
 	m.state.OfflineLeaseUntil = time.Now().UTC().Add(m.offlineLeaseDur)
 	if err := m.saveStateLocked(); err != nil {
+		m.mu.Unlock()
 		return fmt.Errorf("clear kill switch state: %w", err)
 	}
 	slog.Info("Emergency kill switch deactivated")
+	var startErr error
 	if _, err := os.Stat(m.configPath); err == nil {
-		return m.startLocked()
+		startErr = m.startLocked()
 	}
-	return nil
+	m.mu.Unlock()
+	if cb != nil {
+		cb(false)
+	}
+	return startErr
 }
 
 func (m *Manager) Restart() error {

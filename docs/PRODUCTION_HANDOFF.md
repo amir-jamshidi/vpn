@@ -92,5 +92,62 @@ go build ./...          # PASS (exit 0)
 
 # 3. Web TypeScript check and Vite split build
 cd web
-npm.cmd run build       # PASS (exit 0; main chunk 436.94 kB / 138.90 kB gzip; admin pages lazy-split)
+npm.cmd run build       # PASS (exit 0; main chunk 437.79 kB / 139.20 kB gzip; admin pages lazy-split)
 ```
+
+---
+
+## Midos Tunnel Feature Adoption (Phases 1–7) — Implementation Handoff
+
+Date: 2026-12-28 • Branch: `feature/production-plan`
+All new tunnel, automatic-mode, kernel, experimental-transport, and PROXY protocol v2 capabilities ship **disabled by default** via feature flags (`tunnel_feature_flags` & `ENABLE_TUNNEL_ENGINE=false`) so existing direct Trojan/TLS routes run unchanged. Zero Midos source code, scripts, binaries, or artwork were copied; all implementations are independent AtlasVPN code using maintained Go dependencies.
+
+### Rollout limits after code review
+
+- Apply migrations `017` and `018` in order. A deleted link retains its history and releases its loopback reservation after both agents acknowledge removal.
+- Update both agents before the backend starts requesting revision-specific probes. Set `ENABLE_TUNNEL_ENGINE=true` only with the dedicated link trust bundle installed. Forward and reverse each require a verified path. Automatic requires both directions at cutover and can serve on one verified direction after a failure.
+- Staging opens separate listeners. For a live edit use free ports or drain the current link before reusing its ports. To change either peer, create a replacement link, verify it, move the routes, then drain the original. A budget reset clears accounting only. Drain and reapply a stopped link to verify both peers before resuming.
+- If a successful agent poll shows a missing active revision, the control plane marks the link and its job failed. Retry that job to prepare and verify both peers again. An offline peer, a poll that predates activation, or a reported stop does not trigger this repair.
+- For synthetic reports set `LINK_REVISION` and `LINK_DIRECTION` to the current linked path. Direct routes use revision zero. Successful reports must match the configured exit public IP. Sites with separate NAT egress need an explicit expected-egress setting before using this check.
+- Fleet grants issue a single-use token for the enrollment API. The setup script accepts only `iran` and `france`. There is no fleet installation job executor. Readdress verification checks the management leaf certificate over verified TLS without sending the agent token. Refresh node health after upgrading to obtain the fingerprint of the DER certificate.
+- The standalone Linux helper can plan all five modes. Only bare GRE and FOU have apply code. The panel cannot provision kernel links. Multi-exit selection has unit tests but no production routing caller. The webhook sender requires `ALLOWED_WEBHOOK_HOSTS` and still needs an alert dispatch integration.
+- Local review covered the Go tests, vet, native builds, Linux amd64 and arm64 cross-builds, ten agent test runs, PostgreSQL 17 integration tests, the web production build and shell syntax. The Windows host lacked a CGO compiler for the race detector. Live Xray, kernel networking and browser workflows remain unverified.
+
+### Dependency License Tracking (`agent/go.mod`, Go 1.24)
+| Dependency | Pinned Version | License | Purpose |
+|---|---|---|---|
+| `github.com/xtaci/smux` | `v1.5.57` | MIT | Protocol v2 stream multiplexing with lossless half-close framing wrapper |
+| `github.com/gorilla/websocket` | `v1.5.3` | BSD-2-Clause | WSS binary-framed carrier adapter |
+| `github.com/quic-go/quic-go` | `v0.50.1` | MIT | Mutual-TLS 1.3 QUIC carrier adapter |
+| `github.com/xtaci/kcp-go/v5` | `v5.6.18` | MIT | KCP + Reed-Solomon FEC and lab DNS-UDP/ICMP framing |
+| `golang.org/x/crypto` | `v0.37.0` | BSD-3-Clause | Pinned-host SSH adapter + RFC 7748/5869/8439 lab Stealth AEAD |
+| `golang.org/x/net` | `v0.39.0` | BSD-3-Clause | Bidirectional HTTP/2 gRPC carrier + Linux scoped ICMP |
+
+### Adapter, Kernel & Workflow Compatibility Matrix
+
+| Feature / Component | Classification | Local Verification Status | Live / Staging Gate Status |
+|---|---|---|---|
+| `tls` (mTLS 1.3 + ClientHello fragment + padding + renewal) | Implemented (Production) | **PASS** (`TestReverseLinkEndToEndAndIdentityRejection`, `TestForwardLinkBlockedReaderIsolation`, `TestAllTenTransportAdaptersRegisteredAndRoundTrip/tls`) | `UNTESTED` (live Xray/ISP pilot) |
+| `automatic` (Direct + Reverse dual-pool local failover) | Implemented (Opt-in) | **PASS** (30/30 stress runs of `TestAutomaticModeLocalFailoverAndDegradedRedundancy`) | `UNTESTED` (live 7-day pilot) |
+| `ws` (WSS binary frames + origin check + ping/pong) | Implemented (Production) | **PASS** (`.../ws`) | `UNTESTED` (live proxy/ISP) |
+| `grpc` (Bidirectional HTTP/2 gRPC framing + limits) | Implemented (Production) | **PASS** (`.../grpc`) | `UNTESTED` (live proxy/ISP) |
+| `quic` (QUIC over mTLS 1.3) | Implemented (Production) | **PASS** (`.../quic`) | `UNTESTED` (live UDP loss/MTU) |
+| `kcp` (KCP + bounded FEC + mTLS 1.3) | Implemented (Production) | **PASS** (`.../kcp`) | `UNTESTED` (live UDP loss/CPU) |
+| `ssh` (Pinned host key + restricted `atlas-tunnel` channel) | Implemented (Production) | **PASS** (`.../ssh`) | `UNTESTED` (live host) |
+| `tcp` (Raw synthetic stream) | Lab-Only (`lab_mode=true`) | **PASS** (`.../tcp`) | `UNTESTED` (isolated lab) |
+| `stealth` (X25519 + HKDF + ChaCha20-Poly1305 + HTTP fallback) | Lab-Only (`lab_mode=true`) | **PASS** (`.../stealth` + benign 200 OK probe test) | `UNTESTED` (isolated lab) |
+| `dns_udp` (DNS-shaped UDP over KCP, refuses port 53) | Lab-Only (`lab_mode=true`) | **PASS** (`.../dns_udp` + port 53 rejection) | `UNTESTED` (isolated lab) |
+| `icmp` (Linux scoped ICMP, rate-limited ≤1000 pkt/s) | Linux Lab-Only (`lab_mode=true`) | **PASS** (non-lab & non-Linux rejection tested; Linux `amd64`/`arm64` compiled) | `UNTESTED` (Linux VM/namespace) |
+| Linux Kernel Helper (`gre_ipsec`, `esp`, `esp_udp`, `gre`, `fou`) | Standalone helper, IPsec and ESP preview only | **PASS** (`TestKernelPlanValidationAndHub32Peers`, 32-peer hub plan, Linux `amd64`/`arm64` build) | `UNTESTED` (disposable Linux VM + strongSwan) |
+| Multi-Exit Policies (`pinned`, `failover`, `weighted`, hot spares) | Policy functions only | **PASS** (`TestEvaluateGroupPolicyRestrictionAndFailoverAndWeights`) | `UNTESTED` (live load test) |
+| Pooled Xray Outbounds & Centralized Route Ordering | Implemented | **PASS** (`TestBuildNodeConfigPooledLinksAndFailClosedMissingLink`, `TestCentralizedRouteOrderingAndDisabledFirstRoute`) | `UNTESTED` (pinned Xray container) |
+| Visual Isometric Topology Editor + Bilingual (`fa`/`en`) + Diagnostics/Fleet UI | Implemented | **PASS** (`tsc --noEmit && vite build`, lazy split chunks, public bundle isolated) | `UNTESTED` (Playwright/browser E2E) |
+| PostgreSQL 17 migrations `017` and `018` | CI and local disposable database | **PASS** (`TestTunnelLifecyclePostgres` and required DB suites) | `UNTESTED` (staging DB) |
+| Go race detector | Agent CI | `UNTESTED LOCALLY` (CGO unavailable) | Check CI result before rollout |
+
+### Phase-by-Phase Files & Rollback Summary
+- **Phase 1 (Schema, Validation, Two-Peer API & Worker):** `backend/migrations/017_tunnels_fleet_ops.sql`, `backend/migrations/018_tunnel_listener_release.sql`, `backend/internal/models/{models.go,tunnel.go}`, `backend/internal/services/{tunnel_validation.go,tunnel_validation_test.go,tunnels.go,entitlement.go,vpn.go}`, `backend/internal/xray/{config.go,config_test.go}`, `backend/internal/handlers/{tunnels.go,routes.go}`, `backend/internal/worker/{worker.go,tunnels.go,tunnels_test.go}`, `backend/internal/agentclient/client.go`, `backend/cmd/server/main.go`.
+- **Phase 2 & 3 (Agent Tunnel Engine, Automatic Mode, 10 Adapters & Forwarding):** `agent/internal/tunnel/{types.go,handshake.go,adapter.go,relay.go,pool.go,supervisor.go,adapter_ws.go,adapter_grpc.go,adapter_tcp.go,adapter_quic.go,adapter_kcp.go,adapter_ssh.go,adapter_stealth.go,adapter_dns_icmp.go,tunnel_test.go,adapters_test.go}`, `agent/internal/xray/manager.go`, `agent/cmd/agent/main.go`. Note: lossless half-close framing in `relay.go` prevents a `smux@v1.5.57` `tryHalfCloseCleanup()` buffer-truncation race during simultaneous half-close.
+- **Phase 4 (Linux Kernel Helper & Multi-Exit Policies):** `agent/internal/kernel/{manager.go,manager_test.go}`, `agent/cmd/kernel-helper/main.go`, `backend/internal/services/{route_groups.go,route_groups_test.go}`.
+- **Phase 5, 6 & 7 (Fleet, Visual Topology, Bilingual Admin, Diagnostics, Scripts):** `backend/internal/handlers/{fleet.go,topology.go,diagnostics.go}`, `web/src/lib/i18n.tsx`, `web/src/components/TunnelLinkFormModal.tsx`, `web/src/pages/admin/{TopologyPage.tsx,DiagnosticsPage.tsx,NodesPage.tsx,SettingsPage.tsx}`, `web/src/components/AdminLayout.tsx`, `web/src/App.tsx`, `web/src/types/index.ts`, `deploy/scripts/{gen-certs.sh,setup-ubuntu24.sh,synthetic-e2e-probe.sh,restore-drill.sh}`, `deploy/{iran,france}/docker-compose.yml`, `.github/workflows/ci.yml`.
+- **Rollback Procedure:** Freeze new tunnel applies, detach `node_routes.link_id` back to direct bridge (or keep blocked if previous exit is unauthorized/unreachable), sync edge Xray at a newer revision, verify egress, drain and remove links on both peers, and disable `tunnel_feature_flags` / `ENABLE_TUNNEL_ENGINE=false`. Additive DB tables remain intact for diagnosis.
