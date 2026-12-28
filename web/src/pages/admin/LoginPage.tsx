@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";
 import { api } from "@/api/client";
 import { AtlasLogo } from "@/components/AtlasLogo";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { Card, CardContent, Input } from "@/components/ui/primitives";
 const loginSchema = z.object({
   username: z.string().min(1, "نام کاربری الزامی است"),
   password: z.string().min(1, "رمز عبور الزامی است"),
+  totp_code: z.string().optional(),
 });
 
 type LoginForm = z.infer<typeof loginSchema>;
@@ -19,6 +20,7 @@ type LoginForm = z.infer<typeof loginSchema>;
 export function LoginPage() {
   const navigate = useNavigate();
   const [error, setError] = useState("");
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const {
     register,
@@ -31,10 +33,18 @@ export function LoginPage() {
   const onSubmit = async (data: LoginForm) => {
     setError("");
     try {
-      const res = await api.post("/auth/login", data);
-      localStorage.setItem("atlasvpn_token", res.data.token);
+      await api.post("/auth/login", {
+        username: data.username,
+        password: data.password,
+        totp_code: data.totp_code?.trim() || "",
+      });
+      // Session is stored in HttpOnly cookie + CSRF cookie (never long-lived localStorage token)
+      sessionStorage.setItem("atlasvpn_authed", "1");
       navigate("/");
     } catch (err: any) {
+      if (err.response?.data?.mfa_required) {
+        setMfaRequired(true);
+      }
       setError(err.response?.data?.error || "نام کاربری یا رمز عبور نادرست است");
     }
   };
@@ -88,6 +98,21 @@ export function LoginPage() {
                 </div>
                 {errors.password && <p className="text-xs text-red-400">{errors.password.message}</p>}
               </div>
+              {mfaRequired && (
+                <div className="space-y-1.5 animate-fade-in">
+                  <label className="flex items-center gap-1.5 text-xs text-sky-400">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    کد ۶ رقمی احراز هویت دومرحله‌ای (TOTP)
+                  </label>
+                  <Input
+                    {...register("totp_code")}
+                    placeholder="123456"
+                    dir="ltr"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                  />
+                </div>
+              )}
               <Button type="submit" size="lg" className="w-full mt-2" disabled={isSubmitting}>
                 {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
                 {isSubmitting ? "در حال ورود..." : "ورود به پنل"}

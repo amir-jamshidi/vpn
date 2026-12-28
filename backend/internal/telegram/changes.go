@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/atlasvpn/backend/internal/services"
 	"github.com/google/uuid"
 )
 
@@ -76,6 +77,18 @@ func (c *chat) apply(op change) {
 		c.exec("UPDATE users SET is_banned=$1 WHERE telegram_id=$2", op.Kind == "ban", id)
 		if op.Kind == "ban" {
 			c.exec("DELETE FROM bot_messages WHERE chat=$1", id)
+			// Record revocation tombstones for all of the banned user's subscriptions
+			if !c.mode.IsSandbox() {
+				c.exec(`
+					INSERT INTO subscription_tombstones (subscription_id, node_id, xray_uuid, reason)
+					SELECT s.id, n.id, s.xray_uuid, 'user_banned'
+					FROM subscriptions s
+					JOIN users u ON u.id = s.user_id
+					CROSS JOIN nodes n
+					WHERE u.telegram_id = $1 AND n.is_active = TRUE
+					ON CONFLICT (subscription_id, node_id) DO UPDATE SET created_at = NOW(), acked_at = NULL, reason = 'user_banned'
+				`, id)
+			}
 		}
 		c.resync(uuid.Nil)
 	case "plan":
@@ -109,7 +122,7 @@ func (c *chat) apply(op change) {
 			if c.webActor != uuid.Nil {
 				c.invalid()
 			} else {
-				c.say("❌ فرمت کارت صحیح نیست. لطفاً شماره کارت ۱۶ رقمی و نام صاحب کارت را وارد کنید.\nمثال:\n6037991234567890 علی رضایی", adminHome)
+				c.say("❌ فرمت کارت صحیح نیست. لطفاً شماره کارت ۱۶ رقمی و نام صاحب کارت را وارد کنید.", adminHome)
 			}
 			return
 		}
@@ -135,7 +148,7 @@ func (c *chat) apply(op change) {
 			return
 		}
 		c.exec(`UPDATE bot_accounts SET discount=$1,discount_version=discount_version+1 WHERE user_id=(SELECT id FROM users WHERE telegram_id=$2)`, n, id)
-		c.queue(id, delivery{Text: fmt.Sprintf("🎟 یه هدیه ویژه برای تو!\n\nتخفیف %s٪ روی سفارش بعدی تو فعال شد 🎉\nهر وقت بخوای اشتراک جدید بخری یا تمدید کنی، این تخفیف خودکار روی فاکتورت اعمال می‌شه.", fa(n)), Buttons: []button{btn("🟢 خرید اشتراک", "buy"), home}})
+		c.queueWithOpts(id, delivery{Text: fmt.Sprintf("🎟 تخفیف %s٪ روی سفارش بعدی تو فعال شد.", fa(n)), Buttons: []button{home}}, 8, false, nil)
 	case "gb", "days":
 		if n < 1 || n > 300 || op.Kind == "days" && n > 90 {
 			c.invalid()
@@ -162,17 +175,18 @@ func (c *chat) apply(op change) {
  updated_at=now() WHERE id=$3`, g*gb, d, sid)
 		c.exec(`UPDATE subscriptions SET status='active' WHERE id=$1 AND (expires_at IS NULL OR expires_at>now()) AND (data_limit_bytes=0 OR billed_used_bytes<data_limit_bytes)`, sid)
 		c.exec("INSERT INTO bot_rewards(recipient,gb,days) VALUES($1,$2,$3)", user, g, d)
-		c.queue(id, delivery{Text: fmt.Sprintf("🎁 هدیه مدیریت برای اشتراک «%s»!\n\n✨ مقدار هدیه: %s\nهمین الان روی اشتراکت اعمال شد، نوش جونت 🚀", name, label(d, g)), Buttons: []button{btn("🔵 اشتراک‌های من", "subs"), home}})
+		c.queueWithOpts(id, delivery{Text: fmt.Sprintf("🎁 هدیه مدیریت برای اشتراک «%s»: %s", name, label(d, g)), Buttons: []button{btn("🔵 اشتراک‌های من", "subs"), home}}, 5, false, &user)
 		if status != "active" {
 			c.resync(sid)
 		}
 	case "approve":
-		if id <= 0 {
+		// P0-01 & P0-07: Gate approvals by bot mode AND require status='submitted' (never approve unsubmitted 'pending' quotes!).
+		if id <= 0 || !c.mode.CardPaymentsAllowed() {
 			c.invalid()
 			return
 		}
 		var st string
-		if !c.one("SELECT status FROM bot_orders WHERE id=$1 FOR UPDATE", id)(&st) || (st != "submitted" && st != "pending") {
+		if !c.one("SELECT status FROM bot_orders WHERE id=$1 FOR UPDATE", id)(&st) || st != "submitted" {
 			c.invalid()
 			return
 		}
@@ -195,7 +209,8 @@ func (c *chat) apply(op change) {
 		}
 		var st, orderCode string
 		var buyerTG int64
-		if !c.one("SELECT o.status, u.telegram_id, coalesce(NULLIF(o.order_code,''),o.id::text) FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.id=$1 FOR UPDATE OF o", id)(&st, &buyerTG, &orderCode) || (st != "submitted" && st != "pending") {
+		var buyerID uuid.UUID
+		if !c.one("SELECT o.status, u.telegram_id, o.buyer, coalesce(NULLIF(o.order_code,''),o.id::text) FROM bot_orders o JOIN users u ON u.id=o.buyer WHERE o.id=$1 FOR UPDATE OF o", id)(&st, &buyerTG, &buyerID, &orderCode) || (st != "submitted" && st != "pending") {
 			c.invalid()
 			return
 		}
@@ -214,10 +229,50 @@ func (c *chat) apply(op change) {
 		}
 		c.exec("UPDATE bot_orders SET status='rejected', reject_reason=$1, reviewed_at=now(), reviewed_by_tg=$2, reviewed_by_web=$3 WHERE id=$4", reason, revTG, revWeb, id)
 		if buyerTG > 0 {
-			c.queue(buyerTG, delivery{
-				Text:    fmt.Sprintf("❌ متأسفانه سفارش #%s تأیید نشد.\n\n📌 دلیل: %s\n\nاگه فکر می‌کنی اشتباهی شده، خیلی راحت به پشتیبانی پیام بده تا سریع برات بررسی کنیم، یا دوباره ثبت سفارش کن.", fa(orderCode), reason),
-				Buttons: []button{btn("🟢 ثبت سفارش جدید", "buy"), home},
-			})
+			c.queueWithOpts(buyerTG, delivery{
+				Text:    fmt.Sprintf("❌ سفارش #%s تأیید نشد.\n📌 دلیل: %s", fa(orderCode), reason),
+				Buttons: []button{home},
+			}, 2, false, &buyerID)
+		}
+	case "refund":
+		// P0-07: Idempotent order refund with immutable financial ledger entry and subscription revocation.
+		if id <= 0 {
+			c.invalid()
+			return
+		}
+		var buyer uuid.UUID
+		var buyerTG int64
+		var amount, starsAmount int64
+		var status, currency, orderCode string
+		var resultSub *uuid.UUID
+		var alreadyRefunded bool
+		if !c.one(`
+			SELECT o.buyer, COALESCE(u.telegram_id,0), o.amount, COALESCE(o.stars_amount,0), o.status,
+			       COALESCE(o.currency,'IRT'), coalesce(NULLIF(o.order_code,''),o.id::text), o.result, o.refunded_at IS NOT NULL
+			FROM bot_orders o JOIN users u ON u.id = o.buyer WHERE o.id=$1 FOR UPDATE OF o
+		`, id)(&buyer, &buyerTG, &amount, &starsAmount, &status, &currency, &orderCode, &resultSub, &alreadyRefunded) || status != "approved" || alreadyRefunded {
+			c.invalid()
+			return
+		}
+		refundAmt := amount
+		if currency == "XTR" {
+			refundAmt = starsAmount
+		}
+		c.exec(`UPDATE bot_orders SET status='refunded', refunded_at=NOW() WHERE id=$1`, id)
+		var bal int64
+		c.one(`SELECT wallet_balance FROM users WHERE id=$1`, buyer)(&bal)
+		c.exec(`INSERT INTO transactions(user_id,subscription_id,type,amount,balance_after,reference_id,note) VALUES($1,$2,'refund',$3,$4,$5,'بازپرداخت سفارش توسط مدیر')`,
+			buyer, resultSub, -refundAmt, bal, fmt.Sprint("refund:", id))
+		c.recordLedger(buyer, &id, resultSub, "refund", currency, -refundAmt, bal, fmt.Sprintf("refund:%d", id), map[string]any{"reason": op.Value})
+		if resultSub != nil && *resultSub != uuid.Nil {
+			var xuid uuid.UUID
+			if c.one(`UPDATE subscriptions SET status='revoked', updated_at=NOW() WHERE id=$1 RETURNING xray_uuid`, *resultSub)(&xuid) && !c.mode.IsSandbox() {
+				_ = services.RecordTombstoneTx(c.ctx, c.tx, *resultSub, xuid, "order_refunded")
+			}
+			c.resync(uuid.Nil)
+		}
+		if buyerTG > 0 {
+			c.queueWithOpts(buyerTG, delivery{Text: fmt.Sprintf("💸 سفارش #%s بازپرداخت شد.", fa(orderCode)), Buttons: []button{home}}, 1, false, &buyer)
 		}
 	case "wallet":
 		delta, err := strconv.ParseInt(digits(strings.TrimSpace(op.Value)), 10, 64)
@@ -238,10 +293,11 @@ func (c *chat) apply(op change) {
 			note = "کسر از کیف پول توسط مدیر"
 		}
 		c.exec(`INSERT INTO transactions(user_id,type,amount,balance_after,reference_id,note) VALUES($1,$2,$3,$4,'admin:wallet',$5)`, userID, typ, delta, newBal, note)
+		c.recordLedger(userID, nil, nil, typ, "IRT", delta, newBal, "", map[string]any{"admin_adjusted": true})
 		if delta > 0 {
-			c.queue(id, delivery{Text: fmt.Sprintf("💰 کیف پولت شارژ شد!\n\n➕ مبلغ شارژ: %s\n💳 موجودی فعلی تو: %s\n\nالان می‌تونی بدون کارت‌به‌کارت و به صورت آنی از کیف پولت اشتراک بگیری 🚀", money(delta), money(newBal)), Buttons: []button{btn("🟢 خرید اشتراک", "buy"), home}})
+			c.queueWithOpts(id, delivery{Text: fmt.Sprintf("💰 کیف پولت شارژ شد! موجودی فعلی: %s", money(newBal)), Buttons: []button{home}}, 2, false, &userID)
 		} else {
-			c.queue(id, delivery{Text: fmt.Sprintf("💰 تغییر موجودی کیف پول\n\n➖ مبلغ کسرشده: %s\n💳 موجودی فعلی تو: %s", money(-delta), money(newBal)), Buttons: []button{home}})
+			c.queueWithOpts(id, delivery{Text: fmt.Sprintf("💰 تغییر موجودی کیف پول — موجودی فعلی: %s", money(newBal)), Buttons: []button{home}}, 2, false, &userID)
 		}
 	case "retry_messages":
 		c.exec("UPDATE bot_messages SET failed=false, attempts=0, due=now() WHERE failed AND payload <> '{}'::jsonb")
@@ -254,7 +310,10 @@ func (c *chat) apply(op change) {
 			c.invalid()
 			return
 		}
-		// Payments in transactions (ON DELETE SET NULL) and bot_orders (no FK) remain intact.
+		var xuid uuid.UUID
+		if c.one("SELECT xray_uuid FROM subscriptions WHERE id=$1", sid)(&xuid) && !c.mode.IsSandbox() {
+			_ = services.RecordTombstoneTx(c.ctx, c.tx, sid, xuid, "bot_admin_deleted")
+		}
 		c.exec("DELETE FROM subscriptions WHERE id=$1", sid)
 		c.resync(uuid.Nil)
 	case "trial":
@@ -287,7 +346,11 @@ func (c *chat) apply(op change) {
 			c.invalid()
 			return
 		}
-		c.exec(`INSERT INTO bot_messages(chat,payload) SELECT telegram_id,$1::jsonb FROM users JOIN bot_accounts ON user_id=id WHERE NOT is_banned AND ($2::bigint=0 OR telegram_id=$2)`, delivery{Text: "📢 پیام مدیریت\n" + op.Value}, id)
+		prio := 20
+		if op.Kind == "dm" {
+			prio = 4
+		}
+		c.exec(`INSERT INTO bot_messages(chat,payload,priority,target_user_id) SELECT telegram_id,$1::jsonb,$3,users.id FROM users JOIN bot_accounts ON user_id=users.id WHERE NOT is_banned AND ($2::bigint=0 OR telegram_id=$2)`, delivery{Text: "📢 پیام مدیریت\n" + op.Value}, id, prio)
 	default:
 		c.invalid()
 		return
@@ -300,8 +363,6 @@ func (c *chat) apply(op change) {
 	c.say("✅ عملیات انجام شد.", adminHome)
 }
 
-// parseCardInput extracts a 16-digit card number (ignoring spaces, dashes, Persian/Arabic digits)
-// and returns the normalized 16-digit card number and trimmed card holder name.
 func parseCardInput(raw string) (string, string) {
 	s := strings.TrimSpace(digits(raw))
 	var num strings.Builder

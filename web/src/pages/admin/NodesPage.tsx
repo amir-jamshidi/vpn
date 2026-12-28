@@ -21,7 +21,8 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { api } from "@/api/client";
-import type { NodeItem, NodeRouteItem } from "@/types";
+import type { NodeItem, NodeRouteItem, TunnelFeatureFlags, TunnelLinkItem } from "@/types";
+import { TunnelLinkFormModal } from "@/components/TunnelLinkFormModal";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, ConfirmModal, Input, Modal, PageLoader, StatusDot, Switch } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
@@ -49,6 +50,7 @@ const routeFormSchema = z.object({
   iran_node_id: z.string().min(1, "سرور ایران را انتخاب کنید"),
   foreign_node_id: z.string().min(1, "سرور خارج را انتخاب کنید"),
   listen_port: z.coerce.number().int().min(1).max(65535),
+  link_id: z.string().optional(),
   traffic_multiplier: z.coerce.number().min(0.1).max(10),
   priority: z.coerce.number().int().min(0).max(999),
   is_active: z.boolean(),
@@ -56,7 +58,8 @@ const routeFormSchema = z.object({
 
 type RouteFormValues = z.infer<typeof routeFormSchema>;
 
-const SUGGESTED_PORTS = [443, 2053, 2083, 5443, 8444, 8445, 9443, 10443, 20443, 25443];
+// Safe non-reserved listener ports (ensure extra ports are opened via EXTRA_ROUTE_PORTS in setup-ubuntu24.sh)
+const SUGGESTED_PORTS = [443, 2053, 2083, 5443, 8445, 9443, 10443, 20443, 25443];
 
 function regionToFlag(region?: string): string {
   if (!region) return "🌍";
@@ -95,6 +98,8 @@ export function NodesPage() {
   const [setupNode, setSetupNode] = useState<NodeItem | null>(null);
   const [openRouteModal, setOpenRouteModal] = useState(false);
   const [editingRoute, setEditingRoute] = useState<NodeRouteItem | null>(null);
+  const [openTunnelModal, setOpenTunnelModal] = useState(false);
+  const [editingTunnelLink, setEditingTunnelLink] = useState<TunnelLinkItem | null>(null);
   const [copiedId, setCopiedId] = useState<string>("");
   const [checkingAll, setCheckingAll] = useState(false);
   const [confirmNodeAction, setConfirmNodeAction] = useState<{
@@ -118,6 +123,13 @@ export function NodesPage() {
     queryFn: async () => (await api.get("/routes")).data,
     refetchInterval: 15000,
   });
+
+  const { data: tunnelData } = useQuery<{ flags: TunnelFeatureFlags; links: TunnelLinkItem[] }>({
+    queryKey: ["tunnels"],
+    queryFn: async () => (await api.get("/tunnels")).data,
+    refetchInterval: 15000,
+  });
+  const tunnelLinks = tunnelData?.links || [];
 
   const iranNodes = nodes.filter((n) => n.role === "iran_edge");
   const foreignNodes = nodes.filter((n) => n.role === "foreign_exit");
@@ -323,6 +335,7 @@ export function NodesPage() {
       iran_node_id: rt.iran_node_id,
       foreign_node_id: rt.foreign_node_id,
       listen_port: rt.listen_port,
+      link_id: rt.link_id || "",
       traffic_multiplier: rt.traffic_multiplier,
       priority: rt.priority,
       is_active: rt.is_active,
@@ -332,10 +345,15 @@ export function NodesPage() {
 
   const saveRouteMut = useMutation({
     mutationFn: async (form: RouteFormValues) => {
+      const payload = {
+        ...form,
+        link_id: form.link_id ? form.link_id : null,
+        ...(editingRoute && { clear_link_id: !form.link_id }),
+      };
       if (editingRoute) {
-        return (await api.put(`/routes/${editingRoute.id}`, form)).data;
+        return (await api.put(`/routes/${editingRoute.id}`, payload)).data;
       }
-      return (await api.post("/routes", form)).data;
+      return (await api.post("/routes", payload)).data;
     },
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["routes"] });
@@ -1000,6 +1018,39 @@ export function NodesPage() {
             </div>
           </div>
 
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs text-zinc-400">سیاست اتصال لینک (Direct / Reverse / Automatic یا پل مستقیم)</label>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTunnelLink(null);
+                  setOpenTunnelModal(true);
+                }}
+                className="text-[11px] text-sky-400 hover:text-sky-300 cursor-pointer"
+              >
+                + ساخت لینک تانل جدید
+              </button>
+            </div>
+            <select
+              {...routeForm.register("link_id")}
+              className="flex h-10 w-full rounded-xl border border-white/10 bg-zinc-950/75 px-3 text-xs text-zinc-100"
+            >
+              <option value="">پل مستقیم کلاسیک (Direct Trojan/TLS 1.3 :2087)</option>
+              {tunnelLinks
+                .filter(
+                  (lk) =>
+                    lk.edge_node_id === routeForm.watch("iran_node_id") &&
+                    lk.exit_node_id === routeForm.watch("foreign_node_id")
+                )
+                .map((lk) => (
+                  <option key={lk.id} value={lk.id}>
+                    {lk.name} — {lk.mode.toUpperCase()} ({lk.carrier_count} carriers • :{lk.loopback_port})
+                  </option>
+                ))}
+            </select>
+          </div>
+
           <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5">
             <span className="text-xs font-medium text-zinc-200">مسیر فعال باشد</span>
             <Switch
@@ -1026,6 +1077,17 @@ export function NodesPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Shared Tunnel Link Form Modal (Direct / Reverse / Automatic / Kernel) */}
+      <TunnelLinkFormModal
+        open={openTunnelModal}
+        onClose={() => setOpenTunnelModal(false)}
+        nodes={nodes}
+        flags={tunnelData?.flags}
+        initialLink={editingTunnelLink}
+        defaultEdgeId={routeForm.watch("iran_node_id") || iranNodes[0]?.id}
+        defaultExitId={routeForm.watch("foreign_node_id") || foreignNodes[0]?.id}
+      />
 
       {/* Node Action Confirm Modal */}
       <ConfirmModal

@@ -20,6 +20,9 @@ import (
 func TestTelegramConsole(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
+		if os.Getenv("REQUIRE_DB_TESTS") == "true" {
+			t.Fatal("REQUIRE_DB_TESTS=true but TEST_DATABASE_URL is unset")
+		}
 		t.Skip("requires disposable PostgreSQL")
 	}
 	ctx := context.Background()

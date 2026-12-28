@@ -1,80 +1,76 @@
-# AtlasVPN — پلتفرم VPN مقیاس‌پذیر (ایران -> خارج)
+# AtlasVPN — پلتفرم VPN (ایران → خارج)
 
-معماری استاندارد و قابل توسعه شامل:
-- **Control Plane (`backend/`):** Go + PostgreSQL + Redis + ارتباط امن mTLS با نودها + Health Check خودکار + ضریب ترافیک + Kill Switch اضطراری + همراه با ربات آزمایشی تلگرام.
-- **Node Agent (`agent/`):** باینری سبک Go + هسته `Xray-core` (پروتکل VLESS + Reality بدون نیاز به دامنه) با کنترل Live کاربران بدون ری‌استارت.
-- **Admin & User Panel (`web/`):** React + Vite + TypeScript + Tailwind CSS + shadcn UI + React Hook Form + Zod + Axios + TanStack Query.
-- **Deployment (`deploy/`):** تنظیمات آماده Docker Compose و اسکریپت‌های Ubuntu 24.04 برای سرور فرانسه و سرور ایران (بدون نیاز به دامنه، با قابلیت ارتقای فوری به دامنه در آینده).
+معماری کنترل‌پلین و دیتاپلین مبتنی بر VLESS + REALITY روی Xray-core و پل Trojan/TLS بدون نیاز به خرید دامنه:
+
+- **Control Plane (`backend/`):** Go 1.24 + PostgreSQL 17 + Redis 7 + ارتباط mTLS اجباری با نودها (TLS 1.3) + ارزیاب متمرکز دسترسی + صف همگام‌سازی پایدار + ثبت وقایع ممیزی (Audit Log).
+- **Node Agent (`agent/`):** سرویس Go + ناظر `Xray-core` با ذخیره پایدار وضعیت و کلید اضطراری (Kill Switch)، بازگشت امن (Rollback) و شمارنده‌های غیرمخرب ترافیک.
+- **Admin & User Panel (`web/`):** React 19 + Vite 6 + TypeScript + Tailwind CSS v4 (باندل عمومی پورتال کاربر جدا از پنل مدیریت).
+- **Deployment (`deploy/`):** فایل‌های Docker Compose، Caddyfile با HTTPS معتبر برای IP (Certbot 5.4+ shortlived)، ممیزی فایروال UFW/Docker و اسکریپت‌های چرخش گواهی و بکاپ رمزنگاری‌شده.
 
 ---
 
-## ساختار ریپو
+## هشدار امنیتی و حریم خصوصی زیرساخت
+- سرور لبه ایران (Iran Edge) تونل کاربر را خاتمه داده و از طریق پل رمزنگاری‌شده به سرور خروج خارج متصل می‌شود؛ بنابراین سرور لبه ایران زیرساخت مورد اعتماد با دسترسی به متادیتای اتصال محسوب می‌شود و این موضوع باید به شفافیت به کاربران اعلام شود.
+- پل آزمایشی Cloudflare Worker (`deploy/cloudflare/worker.js`) قرنطینه و غیرفعال شده است و فیلد `cf_worker_host` در کنترل‌پلین رد می‌شود.
+- هرگز فایل `.env`، کلیدهای خصوصی، لینک‌های اشتراک واقعی، رسیدها یا آی‌پی مشتریان را در مخزن ثبت نکنید.
 
-```text
-├── backend/              # Control Plane API + Workers (Go)
-│   └── migrations/       # اسکیما PostgreSQL (کاربران، اشتراک، نود، کیف‌پول، تراکنش، آلرت)
-├── agent/                # Node Agent + Xray-core Supervisor (Go)
-├── web/                  # پنل مدیریت + پنل یوزر عمومی بدون لاگین (React + Vite)
-└── deploy/
-    ├── france/           # docker-compose کنترل‌پلین + دیتابیس + سرور خروج فرانسه
-    ├── iran/             # docker-compose سرور لبه ایران + پروکسی سبک لینک اشتراک
-    └── scripts/          # تولید گواهی mTLS و آماده‌سازی Ubuntu 24.04
+---
+
+## حالت‌های اجرای ربات تلگرام (پیش‌فرض ایمن)
+ربات تلگرام کاملاً اختیاری است و **به صورت پیش‌فرض غیرفعال (`TELEGRAM_BOT_MODE=disabled`)** می‌باشد. حتی با تنظیم `TELEGRAM_BOT_ENABLED=true`، در صورت خالی بودن `TELEGRAM_BOT_MODE` ربات در حالت **`support_only`** اجرا می‌شود و هیچ خرید، شارژ کیف‌پول یا اشتراک تست صادر نمی‌کند.
+
+| حالت (`TELEGRAM_BOT_MODE`) | رفتار | کاربرد |
+|---|---|---|
+| `disabled` (پیش‌فرض) | فرآیند اجرا نمی‌شود؛ هیچ فروشی انجام نمی‌شود | نصب تازه و استقرار بدون ربات |
+| `support_only` | دسترسی فقط-خواندنی به اشتراک‌های موجود، راهنما و پشتیبانی؛ خرید، شارژ، تست و تأیید سفارش در سرور مسدود است | پایلوت اولیه و پشتیبانی بدون فروش درون تلگرام |
+| `sandbox` | فقط برای لیست غیرخالی `TELEGRAM_SANDBOX_USER_IDS` مجاز است؛ **هرگز** به ایجنت نودهای واقعی متصل نمی‌شود | تست ایزوله با دیتابیس آزمایشی |
+| `live_stars` | فروش درون تلگرام صرفاً با **Telegram Stars (XTR)**؛ کارت‌به‌کارت غیرفعال است | فروش رسمی مطابق سیاست تلگرام |
+| `live_card` | فعال‌سازی صریح پرداخت کارت‌به‌کارت و کیف‌پول (غیراستاندارد برای کالای دیجیتال در تلگرام) | فقط با تصمیم صریح اپراتور |
+
+توقف فرآیند ربات (`docker compose --profile telegram stop telegram`) دسترسی اشتراک‌های فعال را قطع نمی‌کند. در حالت pause درون ربات، پیام‌های ورودی مصرف و نادیده گرفته می‌شوند تا callbackهای قدیمی پس از ازسرگیری بازپخش نشوند. برای جزئیات کامل، [TELEGRAM.md](TELEGRAM.md) را ببینید.
+
+---
+
+## استقرار تولیدی (۲ سرور Ubuntu 24.04 بدون دامنه)
+
+### ۱. آماده‌سازی سیستم و فایروال محدود
+به جای باز کردن عمومی پورت‌های مدیریتی، آی‌پی‌های مجاز را به اسکریپت بدهید:
+```bash
+# روی سرور فرانسه
+sudo CONTROL_PLANE_IP=<FRANCE_IP> EDGE_NODE_IPS=<IRAN_IP> ADMIN_ALLOW_CIDR=<YOUR_ADMIN_CIDR> \
+  bash deploy/scripts/setup-ubuntu24.sh france
+
+# روی سرور ایران
+sudo CONTROL_PLANE_IP=<FRANCE_IP> \
+  bash deploy/scripts/setup-ubuntu24.sh iran
 ```
 
----
-
-## راهنمای استقرار سریع روی ۲ سرور Ubuntu 24.04 (بدون دامنه)
-
-### ۱. آماده‌سازی هر دو سرور (Ubuntu 24.04)
-ریپو را روی هر دو سرور کلون کنید و اسکریپت bootstrap را اجرا کنید (BBR، Docker و فایروال UFW را خودکار تنظیم می‌کند):
-
-- روی سرور **فرانسه**:
-  ```bash
-  sudo bash deploy/scripts/setup-ubuntu24.sh france
-  ```
-- روی سرور **ایران**:
-  ```bash
-  sudo bash deploy/scripts/setup-ubuntu24.sh iran
-  ```
-
-### ۲. تولید گواهی‌های mTLS بین سرورها
-روی سرور **فرانسه** اجرا کنید (آی‌پی‌های واقعی سرور فرانسه و ایران را جایگزین کنید):
+### ۲. تولید گواهی‌های mTLS تفکیک‌شده (بدون اشتراک کلید بین سرویس‌ها)
 ```bash
 bash deploy/scripts/gen-certs.sh <FRANCE_IP> <IRAN_IP>
 ```
-سپس پوشه `deploy/iran/certs/` تولید شده را با `scp` به سرور ایران در مسیر `deploy/iran/certs/` کپی کنید.
+پوشه `deploy/iran/certs/` را به سرور ایران منتقل کنید. کلید CA در `deploy/france/ca-private/` نگهداری می‌شود و هرگز به کانتینرها mount نمی‌شود.
 
-### ۳. بالا آوردن سرور فرانسه (Control Plane + Exit Node)
+### ۳. صدور گواهی HTTPS معتبر برای IP سرور ایران (Certbot 5.4+ Short-Lived)
 ```bash
-cd deploy/france
-cp .env.example .env
-nano .env   # پسورد دیتابیس، JWT_SECRET، پسورد ادمین، PUBLIC_SUB_BASE_URL و FRANCE_AGENT_TOKEN را پر کنید
-docker compose up -d --build
+sudo bash deploy/scripts/setup-ip-https.sh <IRAN_IP> --staging   # ابتدا آزمون staging
+sudo bash deploy/scripts/setup-ip-https.sh <IRAN_IP>             # سپس صدور واقعی
 ```
-پنل مدیریت روی آدرس `http://<FRANCE_IP>:8080` بالا می‌آید.
-
-### ۴. بالا آوردن سرور ایران (Edge Relay + Sub Proxy)
+پایش انقضای گواهی را دو بار در روز اجرا کنید:
 ```bash
-cd deploy/iran
-cp .env.example .env
-nano .env   # IRAN_AGENT_TOKEN و FRANCE_PANEL_UPSTREAM (<FRANCE_IP>:8080) را پر کنید
-docker compose up -d --build
+bash deploy/scripts/check-tls-cert.sh <IRAN_IP> 2096
 ```
 
-### ۵. اتصال دو سرور و ساخت اولین اشتراک در پنل ادمین
-1. وارد پنل مدیریت شوید (`http://<FRANCE_IP>:8080`).
-2. در بخش **سرورها و تونل‌ها**:
-   - ابتدا سرور **فرانسه** را با نقش `foreign_exit`، آی‌پی فرانسه و همان `FRANCE_AGENT_TOKEN` ثبت کنید و دکمه **سینک کانفیگ** را بزنید.
-   - سپس سرور **ایران** را با نقش `iran_edge`، آی‌پی ایران، همان `IRAN_AGENT_TOKEN` و سرور خروجی مقصد (`فرانسه`) ثبت کنید و دکمه **سینک کانفیگ** را بزنید.
-3. در بخش **اشتراک‌ها** اولین اشتراک را بسازید (حجم، روز و ضریب دلخواه).
-4. لینک اشتراک ساخته شده را مستقیماً در **v2rayTun** وارد کنید یا در مرورگر باز کنید تا **پنل یوزر** (حجم مصرفی، روز باقی‌مانده و QR) نمایش داده شود.
+### ۴. تنظیم محیط و اجرای سرویس‌ها
+- در `deploy/france/.env` مقادیر امن تولیدی (`ATLAS_ENV=production`، `JWT_SECRET` حداقل ۳۲ کاراکتر تصادفی، `ADMIN_PASSWORD` قوی، `CORS_ORIGINS` مشخص، `PUBLIC_SUB_BASE_URL=https://<IRAN_IP>:2096`) را وارد کنید.
+- پنل ادمین روی `127.0.0.1:8080` (دسترسی خصوصی از طریق SSH tunnel یا VPN مدیریتی) و مبدا عمومی با mTLS روی پورت `8444` (فقط برای پروکسی ایران) گوش می‌دهد.
 
 ---
 
-## ربات فارسی تلگرام (آزمایشی)
-
-[راهنمای راه‌اندازی ربات](TELEGRAM.md) شامل تنظیمات مدیر، کاربران مجاز، قیمت‌گذاری، دعوت دوستان و آزمون خرید و تمدید است. ربات به صورت پیش‌فرض خاموش است. تأیید کاربر بدون استعلام بانکی اشتراک واقعی روی سرورهای متصل ایجاد می‌کند. فقط از پایگاه داده و سرور آزمایشی و اطلاعات کارت ساختگی استفاده کنید.
-
-## گسترش در آینده
-- **اضافه کردن سرور جدید ایران یا خارج:** فقط `agent` را روی سرور جدید بالا بیاورید و در پنل ادمین اضافه کنید.
-- **اتصال به دامنه:** در `deploy/france/Caddyfile` و `deploy/iran/Caddyfile` به جای `:80` نام دامنه را قرار دهید تا Caddy خودکار HTTPS بگیرد.
+## راستی‌آزمایی محلی و CI
+```bash
+cd backend && go vet ./... && go test -count=1 -v ./...
+cd agent && go vet ./... && go test -count=1 -v ./...
+cd web && npm ci --ignore-scripts --no-audit --no-fund && npm run build
+```
+تست‌های یکپارچه دیتابیس در `.github/workflows/ci.yml` با PostgreSQL 17 + `pgcrypto` اجرا می‌شوند و در صورت Skip شدن هر تست، CI خطا می‌دهد. مستندات عملیات و رول‌بک در `docs/rollout-and-runbooks.md` و گزارش سازگاری کلاینت‌ها در `docs/client-results.md` قرار دارند.

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17.2-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-atlasvpn}
@@ -15,7 +15,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     restart: unless-stopped
     command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru
     volumes:
@@ -31,19 +31,29 @@ services:
       redis:
         condition: service_started
     environment:
+      ATLAS_ENV: ${ATLAS_ENV:-production}
       PORT: 8080
       DATABASE_URL: postgres://${POSTGRES_USER:-atlasvpn}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-atlasvpn}?sslmode=disable
       REDIS_ADDR: redis:6379
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      JWT_EXPIRY_HOURS: ${JWT_EXPIRY_HOURS:-8}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
-      PUBLIC_SUB_BASE_URL: ${PUBLIC_SUB_BASE_URL:-}
-      AGENT_CA_CERT: /certs/ca.crt
-      AGENT_CLIENT_CERT: /certs/control-plane.crt
-      AGENT_CLIENT_KEY: /certs/control-plane.key
+      ADMIN_MFA_REQUIRED: ${ADMIN_MFA_REQUIRED:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
+      PUBLIC_SUB_BASE_URL: ${PUBLIC_SUB_BASE_URL:?set PUBLIC_SUB_BASE_URL}
+      AGENT_CA_CERT: /certs/ca/ca.crt
+      AGENT_CLIENT_CERT: /certs/control-plane/control-plane.crt
+      AGENT_CLIENT_KEY: /certs/control-plane/control-plane.key
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_BOT_MODE: ${TELEGRAM_BOT_MODE:-disabled}
+      ENABLE_WORKERS: ${ENABLE_WORKERS:-true}
     volumes:
-      - ./certs:/certs:ro
+      # Scoped certificate mount: control-plane client identity + CA ONLY (no exit/bridge keys).
+      - ./certs/ca:/certs/ca:ro
+      - ./certs/control-plane:/certs/control-plane:ro
 
   telegram:
     profiles: ["telegram"]
@@ -55,19 +65,17 @@ services:
       backend:
         condition: service_started
     environment:
+      ATLAS_ENV: ${ATLAS_ENV:-production}
       DATABASE_URL: postgres://${POSTGRES_USER:-atlasvpn}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-atlasvpn}?sslmode=disable
-      PUBLIC_SUB_BASE_URL: ${PUBLIC_SUB_BASE_URL:-}
-      AGENT_CA_CERT: /certs/ca.crt
-      AGENT_CLIENT_CERT: /certs/control-plane.crt
-      AGENT_CLIENT_KEY: /certs/control-plane.key
+      PUBLIC_SUB_BASE_URL: ${PUBLIC_SUB_BASE_URL:?set PUBLIC_SUB_BASE_URL}
       TELEGRAM_BOT_ENABLED: ${TELEGRAM_BOT_ENABLED:-false}
-      TELEGRAM_PAYMENT_MODE: ${TELEGRAM_PAYMENT_MODE:-card}
+      TELEGRAM_BOT_MODE: ${TELEGRAM_BOT_MODE:-disabled}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_OWNER_ID: ${TELEGRAM_OWNER_ID:-}
       TELEGRAM_SUPPORT_USERNAME: ${TELEGRAM_SUPPORT_USERNAME:-}
+      TELEGRAM_SANDBOX_USER_IDS: ${TELEGRAM_SANDBOX_USER_IDS:-}
       TELEGRAM_TEST_USER_IDS: ${TELEGRAM_TEST_USER_IDS:-}
-    volumes:
-      - ./certs:/certs:ro
+    # NOTE (P0-05): Telegram service has NO agent certificates and NEVER calls node agents directly.
 
   web:
     build:
@@ -76,9 +84,14 @@ services:
     depends_on:
       - backend
     ports:
-      - "${PANEL_PORT:-8080}:80"
+      # Bind Admin Panel privately by default (access via SSH tunnel / admin VPN / private reverse proxy).
+      - "${PANEL_BIND_IP:-127.0.0.1}:${PANEL_PORT:-8080}:80"
+      # Dedicated mTLS public-only origin for Iran sub-proxy (firewall to Iran Edge IPs only).
+      - "${PUBLIC_ORIGIN_BIND_IP:-0.0.0.0}:${PUBLIC_ORIGIN_PORT:-8444}:8444"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs/ca:/etc/atlasvpn/ca:ro
+      - ./certs/origin:/etc/atlasvpn/origin-certs:ro
 
   # France Foreign Exit Node Agent + Xray-core
   exit-agent:
@@ -87,13 +100,22 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
+      ATLAS_ENV: ${ATLAS_ENV:-production}
       AGENT_PORT: ${AGENT_PORT:-8443}
       AGENT_TOKEN: ${FRANCE_AGENT_TOKEN:?set FRANCE_AGENT_TOKEN}
-      TLS_CA_FILE: /etc/atlasvpn/certs/ca.crt
-      TLS_CERT_FILE: /etc/atlasvpn/certs/node.crt
-      TLS_KEY_FILE: /etc/atlasvpn/certs/node.key
+      TLS_CA_FILE: /etc/atlasvpn/certs/ca/ca.crt
+      TLS_CERT_FILE: /etc/atlasvpn/certs/node/node.crt
+      TLS_KEY_FILE: /etc/atlasvpn/certs/node/node.key
+      ENABLE_TUNNEL_ENGINE: ${ENABLE_TUNNEL_ENGINE:-false}
+      LINK_CA_FILE: ${LINK_CA_FILE:-}
+      LINK_CERT_FILE: ${LINK_CERT_FILE:-}
+      LINK_KEY_FILE: ${LINK_KEY_FILE:-}
     volumes:
-      - ./certs:/etc/atlasvpn/certs:ro
+      # Scoped certificate mounts: exit agent + bridge + link identity ONLY (never control-plane.key or ca.key).
+      - ./certs/ca:/etc/atlasvpn/certs/ca:ro
+      - ./certs/exit-node:/etc/atlasvpn/certs/node:ro
+      - ./certs/bridge:/etc/atlasvpn/certs/bridge:ro
+      - ./certs/link:/etc/atlasvpn/certs/link:ro
       - xray_france_data:/etc/xray
 
 volumes:

@@ -67,8 +67,24 @@ func (db *DB) Close() {
 	}
 }
 
+const migrationAdvisoryLockID int64 = 721980001
+
 func (db *DB) RunMigrations(ctx context.Context, migrationsDir string) error {
-	_, err := db.Pool.Exec(ctx, `
+	// Serialize migrations across concurrent replicas using a PostgreSQL session advisory lock.
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationAdvisoryLockID); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrationAdvisoryLockID)
+	}()
+
+	_, err = conn.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			filename TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -93,7 +109,7 @@ func (db *DB) RunMigrations(ctx context.Context, migrationsDir string) error {
 
 	for _, f := range files {
 		var exists bool
-		err := db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename = $1)`, f).Scan(&exists)
+		err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename = $1)`, f).Scan(&exists)
 		if err != nil {
 			return err
 		}
@@ -106,7 +122,7 @@ func (db *DB) RunMigrations(ctx context.Context, migrationsDir string) error {
 			return fmt.Errorf("read migration %s: %w", f, err)
 		}
 
-		tx, err := db.Pool.Begin(ctx)
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return err
 		}

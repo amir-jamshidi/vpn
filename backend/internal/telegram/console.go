@@ -20,24 +20,31 @@ type Action struct {
 	Value  string `json:"value"`
 }
 
-// ApplyConsole runs the same operations as the Telegram confirmation handler.
-// Browser forms use ordinary UUIDs and never supply the actor or bot credentials.
+// ApplyConsole runs the same operations as the Telegram confirmation handler,
+// enforcing the exact same server-side bot_mode gating (P0-01).
 func ApplyConsole(ctx context.Context, tx pgx.Tx, actor uuid.UUID, a Action) error {
 	if actor == uuid.Nil || utf8.RuneCountInString(a.Value) > 1500 || len(a.Target) > 64 {
 		return ErrInvalid
 	}
 	a.Value = strings.TrimSpace(a.Value)
 	c := &chat{ctx: ctx, tx: tx, webActor: actor, bot: &bot{}}
-	if !c.one(`SELECT coalesce(owner_id,0),
+	var rawMode string
+	if !c.one(`SELECT coalesce(owner_id,0), COALESCE(bot_mode, 'disabled'),
  (SELECT value::text::bigint FROM system_settings WHERE key='price_per_gb_toman'),
  (SELECT value::text::bigint FROM system_settings WHERE key='bot_reward_gb'),
  (SELECT value::text::boolean FROM system_settings WHERE key='bot_referrals')
- FROM bot_runtime FOR UPDATE`)(&c.owner, &c.rate, &c.reward, &c.referrals) {
+ FROM bot_runtime FOR UPDATE`)(&c.owner, &rawMode, &c.rate, &c.reward, &c.referrals) {
 		if c.err == nil {
 			return ErrInvalid
 		}
 		return c.err
 	}
+	mode, merr := ParseBotMode(rawMode)
+	if merr != nil {
+		mode = ModeDisabled
+	}
+	c.mode = mode
+
 	id := number(a.Target)
 	toggle := a.Value == "true" || a.Value == "false"
 	switch a.Kind {
@@ -45,7 +52,7 @@ func ApplyConsole(ctx context.Context, tx pgx.Tx, actor uuid.UUID, a Action) err
 		if !toggle {
 			return ErrInvalid
 		}
-	case "approve", "reject":
+	case "approve", "reject", "refund":
 		if id <= 0 {
 			return ErrInvalid
 		}
@@ -128,7 +135,9 @@ func ApplyConsole(ctx context.Context, tx pgx.Tx, actor uuid.UUID, a Action) err
 
 const overview = `SELECT jsonb_build_object(
  'enabled',enabled,'online',coalesce(last_poll>now()-interval '90 seconds',false),
- 'payment_mode',coalesce(payment_mode,'card'),
+ 'bot_mode',coalesce(bot_mode,'disabled'),
+ 'sales_enabled',coalesce(sales_enabled,false),
+ 'payment_mode',coalesce(payment_mode,'disabled'),
  'owner',owner_id::text,'username',username,
  'support',coalesce(nullif((SELECT value#>>'{}' FROM system_settings WHERE key='bot_support'),''),support,''),
  'rate',(SELECT value FROM system_settings WHERE key='price_per_gb_toman'),
@@ -137,7 +146,7 @@ const overview = `SELECT jsonb_build_object(
  'reward',(SELECT value FROM system_settings WHERE key='bot_reward_gb'),
  'admin_alerts',coalesce((SELECT value::text::boolean FROM system_settings WHERE key='bot_admin_alerts'),true),
  'expiry_alerts',coalesce((SELECT value::text::boolean FROM system_settings WHERE key='bot_expiry_alerts'),true),
- 'trial',coalesce((SELECT value FROM system_settings WHERE key='bot_trial'),'{"enabled":true,"hours":24,"mb":500,"max_connections":1,"node_ids":[]}'::jsonb),
+ 'trial',coalesce((SELECT value FROM system_settings WHERE key='bot_trial'),'{"enabled":false,"hours":24,"mb":500,"max_connections":1,"node_ids":[]}'::jsonb),
  'nodes',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name,'role',role,'region',region,'is_active',is_active) ORDER BY role,name) FROM nodes WHERE is_active AND NOT is_killed),'[]'::jsonb),
  'users',(SELECT count(*) FROM bot_accounts),
  'active',(SELECT count(*) FROM subscriptions s JOIN bot_accounts USING(user_id) JOIN users u ON u.id=s.user_id WHERE status='active' AND NOT is_banned),
@@ -150,15 +159,16 @@ const overview = `SELECT jsonb_build_object(
  ) FROM bot_runtime`
 
 var sections = map[string]string{
-	"plans":  `SELECT id,duration_days AS days,data_limit_bytes/1073741824 AS gb,is_active AS enabled FROM plans WHERE bot_visible ORDER BY days,gb,id`,
-	"cards":  `SELECT id::text,number,holder,enabled FROM bot_cards ORDER BY bot_cards.id`,
+	"plans":  `SELECT id,duration_days AS days,data_limit_bytes/1073741824 AS gb,COALESCE(stars_price,0) AS stars_price,is_active AS enabled FROM plans WHERE bot_visible ORDER BY days,gb,id`,
+	"cards":  `SELECT id::text,'****-****-****-'||right(number,4) AS number,holder,enabled FROM bot_cards ORDER BY bot_cards.id`,
 	"admins": `SELECT telegram_id::text AS id FROM bot_admins ORDER BY telegram_id`,
 	"orders": `SELECT o.id::text,coalesce(NULLIF(o.order_code,''),o.id::text) AS code,u.telegram_id::text AS customer,u.display_name AS customer_name,coalesce(u.telegram_username,'') AS customer_username,
- o.days,o.gb,o.amount,o.created_at AS ordered,o.renewal IS NOT NULL AS renewal,o.order_kind,
- o.payment_method,o.receipt_text,o.receipt_file_id<>'' AS has_receipt_photo,o.reject_reason,
- coalesce(NULLIF(o.card_number,''),(SELECT number FROM bot_cards WHERE id=o.card),'') AS card_number,
+ o.days,o.gb,o.amount,COALESCE(o.stars_amount,0) AS stars_amount,COALESCE(o.currency,'IRT') AS currency,o.created_at AS ordered,o.renewal IS NOT NULL AS renewal,o.order_kind,
+ o.payment_method,left(o.receipt_text, 120) AS receipt_text,o.receipt_file_id<>'' AS has_receipt_photo,o.reject_reason,
+ CASE WHEN coalesce(NULLIF(o.card_number,''),(SELECT number FROM bot_cards WHERE id=o.card),'')<>'' THEN '****-'||right(coalesce(NULLIF(o.card_number,''),(SELECT number FROM bot_cards WHERE id=o.card),''),4) ELSE '' END AS card_number,
  coalesce(NULLIF(o.card_holder,''),(SELECT holder FROM bot_cards WHERE id=o.card),'') AS card_holder,
  CASE
+  WHEN o.status='refunded' THEN 'refunded'
   WHEN o.status='approved' OR o.test_confirmed_at IS NOT NULL THEN 'approved'
   WHEN o.status='submitted' THEN 'submitted'
   WHEN o.status='rejected' THEN 'rejected'
@@ -167,6 +177,7 @@ var sections = map[string]string{
   ELSE 'pending'
  END AS status_code,
  CASE
+  WHEN o.status='refunded' THEN 'بازپرداخت شده'
   WHEN o.status='approved' OR o.test_confirmed_at IS NOT NULL THEN 'تأیید شده'
   WHEN o.status='submitted' THEN 'در انتظار تأیید'
   WHEN o.status='rejected' THEN 'رد شده'
@@ -219,8 +230,6 @@ func Console(ctx context.Context, tx pgx.Tx, section, search string, page int) (
 	return map[string]any{"summary": summary, "items": items[:min(20, len(items))], "more": len(items) > 20}, nil
 }
 
-// Report returns financial accounting metrics, per-card totals, daily breakdown,
-// and approved order details for an optional date range [from, to] (YYYY-MM-DD in Asia/Tehran).
 func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]any, error) {
 	var summary json.RawMessage
 	if err := tx.QueryRow(ctx, overview).Scan(&summary); err != nil {
@@ -291,7 +300,7 @@ func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]a
 	rows, err := tx.Query(ctx, `
 		SELECT to_jsonb(t) FROM (
 			SELECT
-				coalesce(NULLIF(o.card_number, ''), c.number, 'نامشخص') AS card_number,
+				CASE WHEN coalesce(NULLIF(o.card_number, ''), c.number, '')<>'' THEN '****-'||right(coalesce(NULLIF(o.card_number, ''), c.number, ''),4) ELSE 'نامشخص' END AS card_number,
 				coalesce(NULLIF(o.card_holder, ''), c.holder, '—') AS card_holder,
 				count(*) AS orders,
 				coalesce(sum(o.amount) FILTER (WHERE o.order_kind <> 'topup'), 0) AS sub_amount,
@@ -368,7 +377,7 @@ func Report(ctx context.Context, tx pgx.Tx, fromStr, toStr string) (map[string]a
 				o.renewal IS NOT NULL AS renewal,
 				o.order_kind,
 				o.payment_method,
-				coalesce(NULLIF(o.card_number, ''), c.number, '') AS card_number,
+				CASE WHEN coalesce(NULLIF(o.card_number, ''), c.number, '')<>'' THEN '****-'||right(coalesce(NULLIF(o.card_number, ''), c.number, ''),4) ELSE '' END AS card_number,
 				coalesce(NULLIF(o.card_holder, ''), c.holder, '') AS card_holder,
 				coalesce(o.reviewed_at, o.test_confirmed_at, o.created_at) AS paid_at
 			FROM bot_orders o
